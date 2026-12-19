@@ -17,7 +17,7 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/fallback/gui" dist
-cp README.md LICENSE plugins/fallback/{CHANGELOG.md,package.json,*.ts} "$stage/fallback/"
+cp plugins/fallback/{README.md,LICENSE,CHANGELOG.md,package.json,*.ts} "$stage/fallback/"
 awk -v heading="## $version" '
     /^## / { if (active) exit; active = ($0 == heading); next }
     active { print }
