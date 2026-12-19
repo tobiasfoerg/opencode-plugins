@@ -3,6 +3,9 @@ updates:
   # GitHub uses the npm ecosystem for pnpm workspaces.
   - package-ecosystem: npm
     directory: /
+    commit-message:
+      prefix: chore
+      include: scope
     schedule:
       interval: weekly
     cooldown:
@@ -13,6 +16,9 @@ updates:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
+    commit-message:
+      prefix: ci
+      include: scope
     schedule:
       interval: weekly
     groups:

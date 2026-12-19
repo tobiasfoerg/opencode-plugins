@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, edited, reopened, synchronize]
   push:
     branches: [main]
   workflow_call:
@@ -32,6 +33,11 @@ jobs:
           cache: true
           cache-prune: false
           run-install: false
+      - name: Check Conventional Commit title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node scripts/commit.ts
       - run: vp install --frozen-lockfile
       - name: Determine affected plugins
         id: affected

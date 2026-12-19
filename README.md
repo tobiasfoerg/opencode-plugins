@@ -25,6 +25,20 @@ Install [Vite+](https://viteplus.dev/guide/) and run `vp install` at the reposit
 | `pnpm --filter opencode-fallback verify`  | Verify Fallback and its package                                                    |
 | `pnpm --filter opencode-fallback package` | Build a local archive in `dist/`                                                   |
 
+### Commits and pull requests
+
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for commit subjects and PR titles. The local `commit-msg` hook checks the first line. CI checks the PR title, which becomes the squash commit subject.
+
+Use `type: description` or `type(scope): description`. Prefer the plugin slug as the scope for plugin changes. Add `!` before the colon for a breaking change and explain the migration in the body.
+
+Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`.
+
+```text
+fix(fallback): preserve manual model selections
+feat(sample-clock)!: change the timezone format
+docs: explain how to add a plugin
+```
+
 ### Add a plugin
 
 ```sh
