@@ -100,13 +100,24 @@ export function catalog(models: readonly CatalogItem[]): ModelEntry[] {
         }));
 }
 
-export function available(models: ModelEntry[], ref: ModelRef) {
-    return models.some(
-        (m) =>
-            m.providerID === ref.providerID &&
-            m.id === ref.id &&
-            (!ref.variant || ref.variant === "default" || m.variants.includes(ref.variant)),
+function supports(model: ModelEntry, ref: ModelRef) {
+    return (
+        model.providerID === ref.providerID &&
+        model.id === ref.id &&
+        (!ref.variant || ref.variant === "default" || model.variants.includes(ref.variant))
     );
+}
+
+export function available(models: ModelEntry[], ref: ModelRef, index?: ReadonlyMap<string, ModelEntry>) {
+    if (index) {
+        const model = index.get(`${ref.providerID}/${ref.id}`);
+        if (!model) return false;
+        if (supports(model, ref)) return true;
+        // Duplicate catalog entries still share availability; only the
+        // indexed first match is not enough when it lacks the variant.
+    }
+    for (const model of models) if (supports(model, ref)) return true;
+    return false;
 }
 
 export function ruleFor(config: Config, agent?: string, provider?: string, source?: string) {
