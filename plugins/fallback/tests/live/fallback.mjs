@@ -341,6 +341,9 @@ try {
     assert.doesNotMatch(notice.payload.text, /fixture-/);
     await command("reset");
     assert.match((await reply("done", /Fallback/)).description, /Restored/);
+    await command("");
+    await reply("reset", /Fallback/);
+    assert.match((await reply("done", /Fallback/)).description, /Restored/);
     const baseConfig = { ...rules, providers: {} };
     async function restoreBase() {
         assert.deepEqual(
