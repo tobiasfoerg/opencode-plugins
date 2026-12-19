@@ -1,5 +1,5 @@
 import type { Config, Rules, Scope, Settings } from "./types";
-import { applicablePattern, setDisabled, validRef, visibleAgents } from "./setup";
+import { applicablePattern, providerNamesFor, setDisabled, validRefFor, visibleAgentsFor } from "./setup";
 
 export function base(ref: string) {
     return ref.split("#")[0];
@@ -7,8 +7,7 @@ export function base(ref: string) {
 
 export function targets(state: Settings | undefined, scope: Scope) {
     if (!state) return [];
-    const known =
-        scope === "agents" ? visibleAgents(state) : scope === "providers" ? state.models.map((m) => m.providerID) : [];
+    const known = scope === "agents" ? visibleAgentsFor(state) : scope === "providers" ? providerNamesFor(state) : [];
     return [...new Set([...Object.keys(state.config[scope] || {}), ...known])];
 }
 
@@ -25,7 +24,7 @@ export function ruleDetails(state: Settings, scope: Scope, name: string) {
         (pattern && primary
             ? [primary, ...(config.patterns?.[pattern] || []).filter((ref) => base(ref) !== base(primary))]
             : config.providers[origin]);
-    const chain = storedChain.length ? storedChain : primary && validRef(primary, state.models) ? [primary] : [];
+    const chain = storedChain.length ? storedChain : primary && validRefFor(state, primary) ? [primary] : [];
     return { rules, storedChain, origin, pattern, inherited, chain };
 }
 

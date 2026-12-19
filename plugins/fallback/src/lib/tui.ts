@@ -47,20 +47,21 @@ export default Plugin.define({
                 });
             }
         }
-        ctx.keymap.layer(() => ({
-            mode: "global",
-            commands: [
-                { id: "fallback.show", title: "Fallback: Show active chain", palette: true, run: () => run("show") },
-                { id: "fallback.edit", title: "Fallback: Edit chains", palette: true, run: () => run("edit") },
-                { id: "fallback.init", title: "Fallback: Set up a chain", palette: true, run: () => run("init") },
-                {
-                    id: "fallback.reset",
-                    title: "Fallback: Reset preferred model",
-                    palette: true,
-                    run: () => run("reset"),
-                },
-            ],
-        }));
+        const commands = [
+            { id: "fallback.show", title: "Fallback: Show active chain", palette: true, run: () => run("show") },
+            { id: "fallback.edit", title: "Fallback: Edit chains", palette: true, run: () => run("edit") },
+            { id: "fallback.init", title: "Fallback: Set up a chain", palette: true, run: () => run("init") },
+            {
+                id: "fallback.reset",
+                title: "Fallback: Reset preferred model",
+                palette: true,
+                run: () => run("reset"),
+            },
+        ] as const;
+        // Keep the layer identity stable so reactive keymap consumers do not
+        // rebuild command rows on every host redraw.
+        const layer = { mode: "global", commands } as const;
+        ctx.keymap.layer(() => layer);
         const stopBlocked = client.events.on("blocked", ({ data }) => {
             const notice = data as BlockedNotice;
             const route = router.current();

@@ -1,10 +1,95 @@
-import type { Rules, Scope, Settings, Status } from "./types.ts";
+import type { ModelEntry, Rules, Scope, Settings, Status } from "./types.ts";
+import { modelIndex } from "./catalog-index.ts";
 import { diagnostics, isDisabled } from "./rules.ts";
 import { isFree, suggestions, validRef, visibleAgents } from "./suggestions.ts";
 import { applicablePattern, expand, validPattern } from "./patterns.ts";
 export { applicablePattern, expand, matches, validPattern } from "./patterns.ts";
 export { validRef, visibleAgents } from "./suggestions.ts";
 export { diagnostics, isDisabled, setDisabled } from "./rules.ts";
+
+type CatalogCache = {
+    index: ReadonlyMap<string, ModelEntry>;
+    providerNames: string[];
+    providers: string[];
+    providerModels: ReadonlyMap<string, string[]>;
+    visibleAgents: string[];
+    visibleAgentSet: ReadonlySet<string>;
+    expansions: Map<string, string[]>;
+};
+
+const catalogs = new WeakMap<Settings, CatalogCache>();
+
+// Settings snapshots keep their catalog fields immutable; only config is edited
+// in place by drafts. Cache everything derived from models and agents per snapshot.
+function catalogOf(settings: Settings): CatalogCache {
+    const existing = catalogs.get(settings);
+    if (existing) return existing;
+    const index = modelIndex(settings.models);
+    const providerNames: string[] = [];
+    const providerModelSets = new Map<string, Set<string>>();
+    for (const model of settings.models) {
+        let ids = providerModelSets.get(model.providerID);
+        if (!ids) {
+            ids = new Set();
+            providerModelSets.set(model.providerID, ids);
+            providerNames.push(model.providerID);
+        }
+        ids.add(model.id);
+    }
+    const providerModels = new Map<string, string[]>();
+    for (const [provider, ids] of providerModelSets) providerModels.set(provider, [...ids].sort());
+    const agents = visibleAgents(settings);
+    const cache: CatalogCache = {
+        index,
+        providerNames,
+        providers: [...providerNames].sort(),
+        providerModels,
+        visibleAgents: agents,
+        visibleAgentSet: new Set(agents),
+        expansions: new Map(),
+    };
+    catalogs.set(settings, cache);
+    return cache;
+}
+
+export function modelIndexFor(settings: Settings): ReadonlyMap<string, ModelEntry> {
+    return catalogOf(settings).index;
+}
+
+export function providerNamesFor(settings: Settings): string[] {
+    return catalogOf(settings).providerNames;
+}
+
+export function providersFor(settings: Settings): string[] {
+    return catalogOf(settings).providers;
+}
+
+export function modelsForProvider(settings: Settings, provider: string): string[] {
+    return catalogOf(settings).providerModels.get(provider) ?? [];
+}
+
+export function visibleAgentsFor(settings: Settings): string[] {
+    return catalogOf(settings).visibleAgents;
+}
+
+export function expandFor(settings: Settings, pattern: string): string[] {
+    if (!validPattern(pattern)) return [];
+    const cache = catalogOf(settings);
+    let matches = cache.expansions.get(pattern);
+    if (!matches) {
+        matches = expand(pattern, settings.models);
+        cache.expansions.set(pattern, matches);
+    }
+    return matches;
+}
+
+export function validRefFor(settings: Settings, ref: string) {
+    return validRef(ref, settings.models, modelIndexFor(settings));
+}
+
+export function diagnosticsFor(settings: Settings, chain: string[]) {
+    return diagnostics(chain, settings.models, modelIndexFor(settings));
+}
 
 type Choice = { value: string; label: string; description?: string };
 type Answer = Promise<string | null | undefined>;
@@ -120,26 +205,33 @@ function backupsFor(settings: Settings, source: string[], primary: string) {
     const seen = new Set([primary.split("#")[0]]);
     return source.slice(1).filter((ref) => {
         const model = ref.split("#")[0];
-        if (seen.has(model) || !validRef(ref, settings.models) || (isFree(primary) && !isFree(ref))) return false;
+        if (seen.has(model) || !validRefFor(settings, ref) || (isFree(primary) && !isFree(ref))) return false;
         seen.add(model);
         return true;
     });
 }
 
+function copyPrimary(settings: Settings, name: string, cache: CatalogCache) {
+    const primary = settings.agentModels?.[name];
+    if (
+        !cache.visibleAgentSet.has(name) ||
+        !primary ||
+        !validRefFor(settings, primary) ||
+        Object.hasOwn(settings.config.agents, name) ||
+        applicablePattern(settings.config, primary) ||
+        Object.hasOwn(settings.config.providers, primary.split("/")[0])
+    )
+        return;
+    return primary;
+}
+
 export function copyBackups(settings: Settings, source: string[], targets: string[]) {
+    const cache = catalogOf(settings);
     const agents: Rules = {};
     const skipped: string[] = [];
-    const visible = new Set(visibleAgents(settings));
     for (const name of new Set(targets)) {
-        const primary = settings.agentModels?.[name];
-        if (
-            visible.has(name) &&
-            primary &&
-            validRef(primary, settings.models) &&
-            !Object.hasOwn(settings.config.agents, name) &&
-            !applicablePattern(settings.config, primary) &&
-            !Object.hasOwn(settings.config.providers, primary.split("/")[0])
-        ) {
+        const primary = copyPrimary(settings, name, cache);
+        if (primary) {
             const backups = backupsFor(settings, source, primary);
             if (backups.length) {
                 agents[name] = [primary, ...backups];
@@ -151,8 +243,23 @@ export function copyBackups(settings: Settings, source: string[], targets: strin
     return { agents, skipped };
 }
 
+// Build every copyable draft chain for one target agent, checking target
+// eligibility once instead of once per source agent.
+export function copySources(settings: Settings, target: string) {
+    const copies = new Map<string, string[]>();
+    const cache = catalogOf(settings);
+    const primary = copyPrimary(settings, target, cache);
+    if (!primary) return copies;
+    for (const [source, entries] of Object.entries(settings.config.agents)) {
+        if (isDisabled(settings.config, "agents", source)) continue;
+        const backups = backupsFor(settings, entries, primary);
+        if (backups.length) copies.set(source, [primary, ...backups]);
+    }
+    return copies;
+}
+
 export async function selectCopies(settings: Settings, source: string[], guide: Guide) {
-    const { agents } = copyBackups(settings, source, visibleAgents(settings));
+    const { agents } = copyBackups(settings, source, visibleAgentsFor(settings));
     const choices = Object.entries(agents).map(([name, chain]) => ({
         value: `agents:${name}`,
         label: `${name} · ${chain.join(" → ")}`,
@@ -164,9 +271,9 @@ export async function selectCopies(settings: Settings, source: string[], guide: 
 }
 
 export function targets(settings: Settings, current?: string, includeExisting = false) {
-    const { config, models, agentModels } = settings;
-    const agents = visibleAgents(settings);
-    const providers = [...new Set(models.map((m) => m.providerID))].sort();
+    const { config, agentModels } = settings;
+    const agents = visibleAgentsFor(settings);
+    const providers = providersFor(settings);
     const options: Choice[] = [];
     for (const scope of ["agents", "providers"] as const) {
         const names = scope === "agents" ? agents : providers;
@@ -199,7 +306,7 @@ export function targets(settings: Settings, current?: string, includeExisting = 
 }
 
 export async function reviewNew(settings: Settings, guide: Guide, scope: Exclude<Scope, "patterns">, rules: Rules) {
-    const { config, revision, models } = settings;
+    const { config, revision } = settings;
     const names = Object.keys(rules);
     if (!names.length) return;
     const lines: string[] = [];
@@ -212,7 +319,7 @@ export async function reviewNew(settings: Settings, guide: Guide, scope: Exclude
         lines.push(`${scope === "agents" ? "Agent" : "Provider"}: ${name}`);
         if (pattern) lines.push(`This overrides model pattern ${pattern}.`);
         else if (override) lines.push(`This overrides ${provider} default: ${override.join(" → ")}`);
-        lines.push(chain.join(" → "), ...diagnostics(chain, models));
+        lines.push(chain.join(" → "), ...diagnosticsFor(settings, chain));
     }
     lines.push(
         `Cooldown: ${config.cooldownSeconds}s`,
@@ -224,11 +331,11 @@ export async function reviewNew(settings: Settings, guide: Guide, scope: Exclude
 }
 
 export async function newChain(settings: Settings, guide: Guide, scope: Exclude<Scope, "patterns">, name: string) {
-    const catalog = new Map(settings.models.map((m) => [`${m.providerID}/${m.id}`, m]));
+    const catalog = new Map(modelIndexFor(settings));
     if (catalog.size < 2) throw new Error("Connect at least two chat models to create a chain.");
     const preferred = scope === "agents" && settings.agentModels?.[name];
     const primary =
-        preferred && validRef(preferred, settings.models)
+        preferred && validRefFor(settings, preferred)
             ? preferred
             : await chooseModel(guide, catalog, `Choose the primary model for ${name}`);
     if (!primary) return;
@@ -257,7 +364,7 @@ export async function newChain(settings: Settings, guide: Guide, scope: Exclude<
 export async function setupChain(settings: Settings, currentAgent: string | undefined, guide: Guide) {
     const { config, models } = settings;
     if (models.length < 2) throw new Error("Connect at least two chat models to create a chain.");
-    const visible = visibleAgents(settings);
+    const visible = visibleAgentsFor(settings);
     const configured = visible.filter((name) => Object.hasOwn(config.agents, name));
     const proposals = suggestions(settings).filter((s) => s.backups.length);
     const title = `Fallback · ${configured.length}/${visible.length} agents configured`;

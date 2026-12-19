@@ -1,8 +1,9 @@
-import { available, key, parseRef, validate } from "./chains.ts";
+import { key, parseRef, validate } from "./chains.ts";
 import {
     chooseModel,
     chooseVariant,
-    diagnostics,
+    diagnosticsFor,
+    expandFor,
     isDisabled,
     newChain,
     reviewNew,
@@ -84,13 +85,27 @@ async function editChain(
     const entries = [...initial];
     const picker = guide(dialog);
     const catalog = new Map(models.map((model) => [key(model), model]));
+    const variants = new Map<string, Set<string>>();
+    for (const model of models) {
+        const ref = key(model);
+        let supported = variants.get(ref);
+        if (!supported) {
+            supported = new Set();
+            variants.set(ref, supported);
+        }
+        for (const variant of model.variants) supported.add(variant);
+    }
+    const remaining = new Map(catalog);
+    for (const entry of entries) remaining.delete(key(parseRef(entry)));
+    const sourceMatches = pattern ? expand(name, models).length : 0;
     while (true) {
-        const remaining = new Map(catalog);
         const options = entries.map((entry, i) => {
             const ref = parseRef(entry);
-            remaining.delete(key(ref));
+            const supported = variants.get(key(ref));
+            const isAvailable =
+                !!supported && (!ref.variant || ref.variant === "default" || supported.has(ref.variant));
             const label = pattern ? `Backup ${i + 1}` : i ? `Backup ${i}` : "Primary";
-            return { title: `${label}: ${entry}${available(models, ref) ? "" : " (unavailable)"}`, value: String(i) };
+            return { title: `${label}: ${entry}${isAvailable ? "" : " (unavailable)"}`, value: String(i) };
         });
         if (remaining.size && entries.length < 16) {
             options.push({ title: pattern || entries.length ? "Add backup" : "Choose primary", value: "add" });
@@ -101,9 +116,7 @@ async function editChain(
             options.push({ title: entries.length ? "Review changes" : "Delete rule", value: "done" });
         }
         if (!options.length) throw new Error("Connect a chat model before creating a rule.");
-        const title = pattern
-            ? `Backups for ${name} · ${expand(name, models).length} source matches`
-            : `Chain for ${name}`;
+        const title = pattern ? `Backups for ${name} · ${sourceMatches} source matches` : `Chain for ${name}`;
         const choice = await dialog.select({ title: title + (disabled ? " (disabled)" : ""), options });
         if (choice == null) return;
         if (choice === "done") return { entries, disabled };
@@ -117,11 +130,16 @@ async function editChain(
                 remaining,
                 pattern || entries.length ? "Add backup" : "Choose primary",
             );
-            if (ref) entries.push(ref);
+            if (ref) {
+                entries.push(ref);
+                remaining.delete(key(parseRef(ref)));
+            }
             continue;
         }
         if (choice === "glob") {
-            entries.push(...(await snapshot(dialog, [...remaining.values()], 16 - entries.length)));
+            const refs = await snapshot(dialog, [...remaining.values()], 16 - entries.length);
+            entries.push(...refs);
+            for (const ref of refs) remaining.delete(key(parseRef(ref)));
             continue;
         }
         const i = Number(choice);
@@ -136,8 +154,10 @@ async function editChain(
         if (action === "variant" && model) {
             const next = await chooseVariant(picker, ref, model.variants, variant);
             if (next) entries[i] = next;
-        } else if (action === "remove") entries.splice(i, 1);
-        else if (action === "up" || action === "down") {
+        } else if (action === "remove") {
+            entries.splice(i, 1);
+            if (model) remaining.set(ref, model);
+        } else if (action === "up" || action === "down") {
             entries.splice(i + (action === "up" ? -1 : 1), 0, ...entries.splice(i, 1));
         }
     }
@@ -240,13 +260,13 @@ async function edit(dialog: Dialog, settings: Settings, current?: string, target
         else delete rules[name];
         if (scope === "patterns" && !Object.keys(rules).length) delete config.patterns;
         setDisabled(config, scope, name, entries.length > 0 && disabled);
-        change = [`${name}: ${entries.join(" → ") || "Remove rule"}`, ...diagnostics(entries, models)].join("\n");
+        change = [`${name}: ${entries.join(" → ") || "Remove rule"}`, ...diagnosticsFor(settings, entries)].join("\n");
         if (scope === "patterns" && entries.length) {
-            const count = expand(name, models).length;
+            const count = expandFor(settings, name).length;
             change =
                 `Dynamic source: ${name} (${count} current matches). New matches are included automatically.\n` +
                 `Keep the original model and variant first. Fixed backups:\n${entries.join(" → ")}\n` +
-                diagnostics(entries, models).join("\n");
+                diagnosticsFor(settings, entries).join("\n");
         }
         if (entries.length && disabled)
             change +=

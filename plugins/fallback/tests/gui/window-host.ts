@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { BlockedNotice, Result, Save, Settings, Status, SwitchNotice } from "../../src/lib/types.ts";
 
-type MockSignal = {
+export type MockSignal = {
     Version(): number;
     Connect(listener: () => void): void;
     Fire(): void;
@@ -109,6 +109,7 @@ export type MockWindowHost = {
     state: MockState;
     calls: RpcCall[];
     commands: Record<string, MockCommand>;
+    signals: MockSignal[];
     find: (key: string) => MockNode | undefined;
     get: (key: string) => MockNode;
     change: (key: string, value: string) => void;
@@ -136,6 +137,7 @@ function signal(): MockSignal {
 export function createWindowHost(setup: (ctx: unknown) => void): MockWindowHost {
     const calls: RpcCall[] = [];
     const tasks: unknown[] = [];
+    const signals: MockSignal[] = [];
     const serverEvents: Record<string, (event: MockServerEvent) => void> = {};
     const commands: Record<string, MockCommand> = {};
     const session = { id: "one", agent: "helper", serverId: "remote", directory: "/repo" };
@@ -246,7 +248,11 @@ export function createWindowHost(setup: (ctx: unknown) => void): MockWindowHost 
     };
     const host = {
         GetService: (name: keyof typeof services) => services[name],
-        CreateSignal: signal,
+        CreateSignal() {
+            const created = signal();
+            signals.push(created);
+            return created;
+        },
         CreateEditor(text: string) {
             const changed = signal();
             return {
@@ -314,5 +320,5 @@ export function createWindowHost(setup: (ctx: unknown) => void): MockWindowHost 
         if (!listener) throw new Error("Missing RPC event subscription");
         listener({ data, serverId, type });
     }
-    return { state, calls, commands, find, get, change, text, press, flush, emit };
+    return { state, calls, commands, signals, find, get, change, text, press, flush, emit };
 }
