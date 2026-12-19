@@ -1,79 +1,16 @@
 import { Model, Plugin, Provider } from "@opencode/plugin";
 import type { AgentEditor } from "@opencode/plugin/promise/agent";
-import type { SessionRetry } from "@opencode/plugin/promise/session";
-import {
-    available,
-    catalog,
-    chainFor,
-    fallback,
-    format,
-    key,
-    object,
-    parseRef,
-    recover,
-    ruleFor,
-    temporary,
-    validate,
-} from "./chains.ts";
+import { available, catalog, chainFor, format, key, object, parseRef, recover, ruleFor, validate } from "./chains.ts";
+import { isStored, ref, routeKey, serverRoutes, type Session } from "./server-routes.ts";
+import { serverRetry } from "./server-retry.ts";
 import { diagnostics, isDisabled } from "./rules.ts";
 import { configStore } from "./config.ts";
 import { fallbackCommand, globalReport } from "./command.ts";
 import { registerTools } from "./tools.ts";
 import rpc from "./rpc.ts";
-import type {
-    Config,
-    Cooldowns,
-    LastFailure,
-    ModelEntry,
-    ModelRef,
-    Result,
-    Save,
-    Settings,
-    Status,
-    SwitchNotice,
-} from "./types.ts";
+import type { ModelEntry, ModelRef, Result, Save, Settings, Status, SwitchNotice } from "./types.ts";
 
-type Route = {
-    agent: string;
-    provider: string;
-    source?: string;
-    target: string;
-    preferred: string;
-    manual: boolean;
-    failed: Cooldowns;
-    lastFailure?: LastFailure;
-};
-type Stored = { target: string; routes: Route[] };
-type Selection = { stored?: Stored; route?: Route; manual?: ModelRef };
-type Session = { model?: ModelRef; agent: string };
-const routeKey = (id: string) => "route/" + id;
-const ref = (model?: ModelRef) => model && format(model);
 class Unavailable extends Error {}
-
-function isRoute(value: unknown): value is Route {
-    return (
-        object(value) &&
-        typeof value.agent === "string" &&
-        typeof value.provider === "string" &&
-        typeof value.target === "string" &&
-        typeof value.preferred === "string" &&
-        typeof value.manual === "boolean" &&
-        (value.source === undefined || typeof value.source === "string") &&
-        object(value.failed) &&
-        Object.values(value.failed).every((time) => typeof time === "number") &&
-        (value.lastFailure === undefined ||
-            (object(value.lastFailure) &&
-                typeof value.lastFailure.model === "string" &&
-                typeof value.lastFailure.reason === "string" &&
-                typeof value.lastFailure.at === "number"))
-    );
-}
-
-function isStored(value: unknown): value is Stored {
-    return (
-        object(value) && typeof value.target === "string" && Array.isArray(value.routes) && value.routes.every(isRoute)
-    );
-}
 
 export default Plugin.define({
     id: rpc.id,
@@ -113,6 +50,16 @@ export default Plugin.define({
             if (!agent) throw new Error("No default agent available.");
             return { model: info.model, agent };
         };
+        const { selection, select } = serverRoutes({
+            get: (key) => ctx.storage.get(key),
+            set: (key, value) => ctx.storage.set(key, value),
+            remove: (key) => ctx.storage.remove(key),
+            session,
+            switchModel: (sessionID, model) => ctx.session.switchModel({ sessionID, model }),
+            remember,
+            reached,
+            switching,
+        });
         const defaultModel = async (agent: string) =>
             (await ctx.agent.get({ agentID: agent })).data.model || (await ctx.model.default()).data;
         const inventory = async () => catalog((await ctx.model.list()).data);
@@ -273,77 +220,6 @@ export default Plugin.define({
             } catch (error) {
                 return { error: error instanceof Error ? error.message : "Cannot load fallback settings." };
             }
-        }
-
-        // switchModel pins the whole session, including after an agent switch.
-        // Track the pin we own and a separate route for each agent using it.
-        async function selection(id: string, info: Session): Promise<Selection> {
-            const value = await ctx.storage.get(routeKey(id));
-            if (!object(value)) return { manual: info.model };
-            // A crash or failed final write can leave a prepared switch.
-            // Once the switch took effect, returning to the old pin is a
-            // manual selection, even if the recovery write is still pending.
-            const record =
-                isStored(value.pending) &&
-                (value.pending.target === ref(info.model) || reached.get(id)?.has(value.pending.target))
-                    ? value.pending
-                    : value;
-            if (!isStored(record)) return { manual: info.model };
-            const stored: Stored = { target: record.target, routes: record.routes };
-            // A new pin belongs to the active agent. Keep everyone else's routes.
-            if (info.model && format(info.model) !== stored.target) return { stored, manual: info.model };
-            return { stored, route: stored.routes.find((r) => r.agent === info.agent) };
-        }
-
-        async function select(sessionID: string, info: Session, stored: Stored | undefined, next: Route) {
-            const others = (stored?.routes || []).filter((r) => r.agent !== next.agent);
-            const updated = { target: next.target, routes: [next, ...others] };
-            const key = routeKey(sessionID);
-            const from = ref(info.model);
-            if (from !== next.target) {
-                const cancel = async () => {
-                    if (stored) await ctx.storage.set(key, stored);
-                    else await ctx.storage.remove(key);
-                    return false;
-                };
-                // Persist ownership before pinning the backup. Until the switch
-                // succeeds, keep the old routes in the same atomic record.
-                await ctx.storage.set(key, { ...stored, pending: updated });
-                reached.delete(sessionID);
-                const current = await session(sessionID);
-                if (current.agent !== info.agent || ref(current.model) !== from) return cancel();
-                // switchModel has no compare-and-set. Its event reports the pin
-                // actually displaced, even if it arrives after the call returns.
-                const confirmation = new Promise<ModelRef | undefined>((confirm) => {
-                    switching.set(sessionID, { target: next.target, confirm });
-                });
-                let timeout: ReturnType<typeof setTimeout> | undefined;
-                try {
-                    await ctx.session.switchModel({ sessionID, model: parseRef(next.target) });
-                    const previous = await Promise.race([
-                        confirmation,
-                        new Promise<null>((resolve) => {
-                            timeout = setTimeout(() => resolve(null), 1000);
-                        }),
-                    ]);
-                    const active = await session(sessionID);
-                    if (ref(active.model) !== next.target) return cancel();
-                    if (previous && format(previous) !== from) {
-                        await ctx.session.switchModel({ sessionID, model: previous });
-                        return cancel();
-                    }
-                    remember(sessionID, next.target);
-                    // Fail closed on missing confirmation. The prepared record
-                    // still identifies the backup on the next prompt.
-                    if (previous === null || active.agent !== info.agent) return false;
-                } finally {
-                    clearTimeout(timeout);
-                    switching.delete(sessionID);
-                }
-            }
-            await ctx.storage.set(key, updated);
-            reached.delete(sessionID);
-            return true;
         }
 
         async function status(sessionID: string): Promise<Status> {
@@ -546,64 +422,15 @@ export default Plugin.define({
             throw new Unavailable(reason);
         });
 
-        async function retry(event: SessionRetry) {
-            if (primary.get(event.model) !== event.sessionID || !temporary(event.error)) return;
-            // Catalog lookups can overlap saves. Order only the final decision
-            // and selection against writes, and release before notifying clients.
-            const choices = await inventory();
-            const notice = await withConfig((current) => decideRetry(event, current, choices));
-            if (notice) await notify(notice);
-        }
-
-        async function decideRetry(event: SessionRetry, current: Config, choices: ModelEntry[]) {
-            const { sessionID, agent, model } = event;
-            const info = await session(sessionID);
-            if ((info.agent && info.agent !== agent) || (info.model && format(info.model) !== format(model))) return;
-            const { stored, route, manual } = await selection(sessionID, info);
-            const provider = route?.provider || model.providerID;
-            // A backup may match its own pattern. Keep retries on the original
-            // source, even if a provider rule chose a different first model.
-            const source = route?.source ?? route?.preferred ?? format(model);
-            const chain = chainFor(current, agent, provider, source);
-            if (!chain.length) {
-                // A native retry would reuse our pinned backup after its rule
-                // disappeared. Leave native retries on the user's model alone.
-                if (
-                    route &&
-                    route.target === format(model) &&
-                    route.target !== route.preferred &&
-                    event.decision.retry
-                ) {
-                    event.decision = { retry: false };
-                }
-                return;
-            }
-            const at = Date.now();
-            const choice = fallback(chain, choices, model, route, at, current.cooldownSeconds, event.error);
-            const reason = choice.workspace
-                ? "Workspace usage limit"
-                : event.error.status
-                  ? `HTTP ${event.error.status}`
-                  : event.error.type === "provider.quota"
-                    ? "Quota exceeded"
-                    : "Provider unavailable";
-            const next = {
-                agent,
-                provider,
-                source,
-                target: choice.target || format(model),
-                failed: choice.failed,
-                lastFailure: { model: format(model), reason, at },
-                preferred: route?.manual || manual ? route?.preferred || format(model) : format(parseRef(chain[0])),
-                manual: route?.manual ?? Boolean(manual),
-            };
-            // A failed switch or interrupted write must also veto a native retry.
-            event.decision = { retry: false };
-            const applied = await select(sessionID, info, stored, next);
-            if (!applied || !choice.target) return;
-            event.decision = { retry: true, delay: 0 };
-            return { sessionID, agent, from: format(model), to: next.target, reason };
-        }
+        const { retry } = serverRetry({
+            primary,
+            inventory,
+            withConfig,
+            session,
+            selection,
+            select,
+            notify,
+        });
         await ctx.session.hook("retry", async (event) => {
             try {
                 await serialize(event.sessionID, () => retry(event));

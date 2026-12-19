@@ -1,8 +1,8 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
-import type { BlockedNotice, Methods, Result, Rules, Settings, SwitchNotice } from "./types";
+import type { Settings } from "./types";
+import { connect, unavailable } from "./gui-client";
 import {
-    applicablePattern,
     copyBackups,
     diagnostics,
     expand,
@@ -11,29 +11,21 @@ import {
     setDisabled,
     setupChain,
     snapshotModels,
-    statusLines,
     validPattern,
-    validRef,
     visibleAgents,
     type Guide,
 } from "./setup";
+import { base, ruleDetails, targets, updateChain } from "./gui-rules";
 
 export default plugin.defineWindow((ctx) => {
-    const Server = ctx.GetService("Server");
-    const Servers = ctx.GetService("Servers");
-    const Sessions = ctx.GetService("Sessions");
+    const { Server, Sessions, current, rpc, show, reset } = connect(ctx, open);
     const Layout = ctx.GetService("Layout");
     const Dialog = ctx.GetService("Dialog");
     const Toast = ctx.GetService("Toast");
-    const System = ctx.GetService("System");
-    const Notifications = ctx.GetService("Notifications");
     const changed = ctx.CreateSignal();
     const seconds = ctx.CreateEditor("");
     const id = "fallback";
     const title = "Fallback";
-    const unavailable = "Could not reach Fallback. Check the plugin on the selected server and reload.";
-    const current = () => Servers.Current() || "local";
-    const base = (ref: string) => ref.split("#")[0];
     let server = "";
     let state: Settings | undefined;
     let scope: "agents" | "providers" | "patterns" = "agents";
@@ -55,55 +47,6 @@ export default plugin.defineWindow((ctx) => {
         if (!busy && state && Server.CanWrite()) edit();
     });
 
-    Server.OnEvent<SwitchNotice | BlockedNotice>("rpc.fallback.", { server: "*" }).Connect((event) => {
-        const notice = event.data;
-        const session = Sessions.Routed();
-        if (
-            !notice ||
-            !session ||
-            session.id !== notice.sessionID ||
-            session.serverId !== event.serverId ||
-            session.serverId !== current()
-        )
-            return;
-        if (event.type === "rpc.fallback.blocked") return Toast.Error(notice.reason);
-        if (event.type !== "rpc.fallback.switched" || !("to" in notice)) return;
-        const recovery = notice.reason === "Cooldown ended";
-        Notifications.Notify({
-            id: `fallback:${notice.sessionID}:${notice.to}`,
-            title: recovery ? "Fallback recovered" : "Model fallback",
-            body: `${notice.agent}: ${notice.from} → ${notice.to} · ${notice.reason}`,
-            sessionId: notice.sessionID,
-            server: session.serverId,
-        });
-    });
-
-    async function rpc<K extends keyof Methods>(
-        method: K,
-        input: Methods[K]["input"],
-        target: string,
-        directory: string,
-    ) {
-        const options = directory ? { server: target, directory } : { server: target };
-        const res = await Server.RpcAsync<{ output: Result<Methods[K]["output"]> }>(id, method, input, options);
-        if (!res.ok || !res.json) throw new Error(unavailable);
-        const data = res.json.output;
-        if (!data) throw new Error(unavailable);
-        if ("error" in data) throw new Error(data.error);
-        return data;
-    }
-
-    function targets() {
-        if (!state) return [];
-        const known =
-            scope === "agents"
-                ? visibleAgents(state)
-                : scope === "providers"
-                  ? state.models.map((m) => m.providerID)
-                  : [];
-        return [...new Set([...Object.keys(state.config[scope] || {}), ...known])];
-    }
-
     function resetPicker() {
         provider = model = variant = "";
         overriding = false;
@@ -112,7 +55,7 @@ export default plugin.defineWindow((ctx) => {
     function showSettings(result: Settings) {
         state = result;
         dirty = false;
-        const choices = targets();
+        const choices = targets(state, scope);
         if (!choices.includes(name)) name = choices[0] || "";
         resetPicker();
         seconds.SetText(String(result.config.cooldownSeconds));
@@ -275,31 +218,13 @@ export default plugin.defineWindow((ctx) => {
 
         const config = state.config;
         items.push(button("init", "Review suggested chains", init, dirty));
-        const rules: Rules = config[scope] ?? {};
+        const { rules, storedChain, origin, pattern, inherited, chain } = ruleDetails(state, scope, name);
         const version = changed.Version();
         const stillEditing = () => !busy && changed.Version() === version && current() === server && Server.CanWrite();
-        const storedChain = Array.isArray(rules[name]) ? rules[name] : [];
-        const primary = scope === "agents" ? state.agentModels?.[name] : undefined;
-        const origin = primary?.split("/")[0];
-        const pattern = scope === "agents" && primary ? applicablePattern(config, primary) : undefined;
-        const inherited =
-            !storedChain.length &&
-            origin &&
-            (pattern && primary
-                ? [primary, ...(config.patterns?.[pattern] || []).filter((r) => base(r) !== base(primary))]
-                : config.providers[origin]);
-        const chain = storedChain.length ? storedChain : primary && validRef(primary, state.models) ? [primary] : [];
         function setChain(entries: string[]) {
             if (!name || busy) return;
-            if (entries.length) {
-                if (scope === "patterns") config.patterns = rules;
-                rules[name] = entries;
-            } else {
-                delete rules[name];
-                overriding = false;
-                setDisabled(config, scope, name, false);
-                if (scope === "patterns" && !Object.keys(rules).length) delete config.patterns;
-            }
+            updateChain(config, scope, name, rules, entries);
+            if (!entries.length) overriding = false;
             edit();
         }
         function move(i: number, offset: number) {
@@ -323,7 +248,7 @@ export default plugin.defineWindow((ctx) => {
                     ],
                     (value) => {
                         scope = value === "agents" || value === "patterns" ? value : "providers";
-                        name = targets()[0] || "";
+                        name = targets(state, scope)[0] || "";
                         resetPicker();
                     },
                 ),
@@ -333,7 +258,7 @@ export default plugin.defineWindow((ctx) => {
                     name,
                     (scope === "agents"
                         ? [...new Set([...visibleAgents(state), ...Object.keys(config.agents)])]
-                        : [...new Set([...targets(), ...(name ? [name] : [])])]
+                        : [...new Set([...targets(state, scope), ...(name ? [name] : [])])]
                     ).map((value) => ({
                         value,
                         label:
@@ -649,28 +574,6 @@ export default plugin.defineWindow((ctx) => {
     function open() {
         Layout.OpenSettings(id);
         if (!busy && !dirty) load(false);
-    }
-    async function show() {
-        const session = Sessions.Routed();
-        if (!session) return open();
-        try {
-            const result = await rpc("status", { sessionID: session.id }, session.serverId, session.directory);
-            const lines = statusLines(result, System.Now());
-            await Dialog.AlertAsync({ title, body: lines.join("\n") });
-        } catch {
-            Toast.Error(unavailable);
-        }
-    }
-    async function reset() {
-        const session = Sessions.Routed();
-        if (!session) return Toast.Info("Open a session in Rune before resetting its model.");
-        if (!Server.CanWrite()) return Toast.Info("This connection is read-only.");
-        try {
-            const result = await rpc("reset", { sessionID: session.id }, session.serverId, session.directory);
-            Toast.Success(`Restored ${result.selected || "the preferred model"}`, session.serverId);
-        } catch (e) {
-            Toast.Error(e instanceof Error ? e.message : unavailable);
-        }
     }
     ctx.AddCommand({ id: "show", title: "Fallback: Show active chain", run: show });
     ctx.AddCommand({ id: "reset", title: "Fallback: Reset preferred model", run: reset });
