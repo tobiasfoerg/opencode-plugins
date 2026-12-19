@@ -2,6 +2,7 @@ node_modules/
 .ruff_cache/
 /dist/
 coverage/
+.tear-failures/
 .DS_Store
 .env
 .env.*
