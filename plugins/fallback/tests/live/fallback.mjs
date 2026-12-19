@@ -595,6 +595,21 @@ try {
     assert.deepEqual(inventory.config, baseConfig);
     assert(inventory.suggestions.some(({ name }) => name === "reviewer"));
     assert(inventory.models.some(({ id }) => id === "second"));
+    const firstPage = await runTool("fallback_settings", {
+        catalog: { kind: "models", query: "FIXTURE-B/", limit: 1 },
+        includeSuggestions: false,
+    });
+    assert.equal(firstPage.catalog.nextOffset, 1);
+    assert.equal(firstPage.suggestions, undefined);
+    const secondPage = await runTool("fallback_settings", {
+        catalog: { query: "fixture-b/", offset: firstPage.catalog.nextOffset, limit: 1 },
+        includeSuggestions: false,
+    });
+    assert.deepEqual(
+        [...firstPage.models, ...secondPage.models],
+        inventory.models.filter((m) => m.providerID === "fixture-b"),
+    );
+    assert.equal(secondPage.catalog.hasMore, false);
     const proposals = {
         changes: [
             { scope: "patterns", action: "set", name: "fixture-a/*", models: ["fixture-b/*"] },
@@ -638,6 +653,16 @@ try {
     });
     assert.deepEqual((await rpc("read")).config, accepted.config);
     assert.deepEqual((await api(forms)).data, []);
+    await restoreBase();
+    const compact = await runTool("fallback_configure", { ...proposals, compact: true }, decide("save"));
+    const stored = await rpc("read");
+    assert.deepEqual(stored.config, accepted.config);
+    assert.deepEqual(compact, {
+        saved: true,
+        revision: stored.revision,
+        applied: ["patterns:fixture-a/*", "agents:helper"],
+        cooldownSeconds: 137,
+    });
     await restoreBase();
     await command("edit");
     await reply("pattern", /Edit Fallback/);

@@ -12,7 +12,13 @@ type Forms = Plugin.Context["session"]["form"];
 type FormInput = Parameters<Forms["create"]>[0];
 type RegisteredTool = {
     execute(
-        input: { changes: unknown[]; cooldownSeconds?: number },
+        input: {
+            changes?: unknown[];
+            cooldownSeconds?: number;
+            compact?: boolean;
+            catalog?: { kind?: "agents" | "models"; query?: string; offset?: number; limit?: number };
+            includeSuggestions?: boolean;
+        },
         context: { sessionID: string; signal: AbortSignal },
     ): Promise<{ content: string }>;
 };
@@ -97,9 +103,9 @@ test("approval is scoped to the calling session and form; stops and disposal dis
             throw new Error("Not implemented");
         },
     });
-    const ask = async (controller: AbortController) => {
+    const ask = async (controller: AbortController, compact = false) => {
         const result = tools.fallback_configure.execute(
-            { changes: [], cooldownSeconds: 30 },
+            { changes: [], cooldownSeconds: 30, ...(compact && { compact }) },
             { sessionID: "one", signal: controller.signal },
         );
         await new Promise((resolve) => setImmediate(resolve));
@@ -116,11 +122,26 @@ test("approval is scoped to the calling session and form; stops and disposal dis
     assert.equal(cancelledResult.cancelled, true);
     const second = await ask(new AbortController());
     command.settle("one", first.id, "save");
-    await command.dispose();
+    await command.cancel("one");
     const disposedResult = JSON.parse((await second.result).content) as { cancelled?: boolean };
     assert.equal(disposedResult.cancelled, true);
+    const third = await ask(new AbortController(), true);
+    command.settle("one", forms.at(-1)!.id!, "save");
+    const compactResult = JSON.parse((await third.result).content) as {
+        saved: boolean;
+        revision: string;
+        applied: string[];
+        cooldownSeconds: number;
+    };
+    assert.deepEqual(compactResult, {
+        saved: true,
+        revision: "rev",
+        applied: [],
+        cooldownSeconds: 600,
+    });
+    await command.dispose();
     assert.deepEqual(cancelled, [first.id, second.id]);
-    assert.deepEqual(writes, []);
+    assert.equal(writes.length, 1);
 });
 const settings = (
     config = validate({
@@ -199,4 +220,56 @@ test("rejects malformed, unknown, duplicate, unavailable and oversized edits", (
         { changes: Array.from({ length: 33 }, () => ({ action: "enable", scope: "agents", name: "helper" })) },
     ];
     for (const input of invalid) assert.throws(() => buildDraft(settings(), input));
+});
+
+test("settings supports filtered pages with explicit continuation and opt-out suggestions", async () => {
+    const tools: Record<string, RegisteredTool> = {};
+    const editor: ToolEditor = {
+        list: () => [],
+        get: () => undefined,
+        namespace() {},
+        add(tool) {
+            tools[tool.name] = tool as unknown as RegisteredTool;
+        },
+        update() {},
+        remove() {},
+    };
+    registerTools(editor, {
+        async approve() {
+            return false;
+        },
+        async settings(input?: Save): Promise<Settings> {
+            return input ? { ...settings(), revision: "next" } : settings();
+        },
+        async status(): Promise<Status> {
+            throw new Error("Not implemented");
+        },
+    });
+    const page = JSON.parse(
+        (
+            await tools.fallback_settings.execute(
+                {
+                    catalog: { kind: "models", query: "a/", limit: 1 },
+                    includeSuggestions: false,
+                },
+                { sessionID: "one", signal: new AbortController().signal },
+            )
+        ).content,
+    );
+    assert.deepEqual(page.models, [models[0]]);
+    assert.deepEqual(page.catalog, { kind: "models", offset: 0, count: 1, total: 2, hasMore: true, nextOffset: 1 });
+    assert.equal("suggestions" in page, false);
+    const next = JSON.parse(
+        (
+            await tools.fallback_settings.execute(
+                {
+                    catalog: { kind: "models", query: "a/", offset: page.catalog.nextOffset, limit: 1 },
+                },
+                { sessionID: "one", signal: new AbortController().signal },
+            )
+        ).content,
+    );
+    assert.deepEqual(next.models, [models[1]]);
+    assert.equal(next.catalog.hasMore, false);
+    assert(Array.isArray(next.suggestions));
 });

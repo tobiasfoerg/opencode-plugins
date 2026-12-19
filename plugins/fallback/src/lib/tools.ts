@@ -25,12 +25,63 @@ export function registerTools(editor: ToolEditor, actions: Actions) {
         name: "fallback_settings",
         options: { codemode: false },
         description:
-            "Read server-wide Fallback rules, cooldown, agents, model IDs, variants and suggested chains. Suggestions are unsaved.",
-        input: empty,
-        execute: async () => {
+            "Read server-wide Fallback rules and catalog. Catalog filtering/pagination is opt-in; omitted arguments return the full catalog and unsaved suggestions.",
+        input: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                catalog: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                        kind: { type: "string", enum: ["agents", "models"] },
+                        query: { type: "string", description: "Case-insensitive substring filter." },
+                        offset: { type: "integer", minimum: 0 },
+                        limit: { type: "integer", minimum: 1, maximum: 100 },
+                    },
+                },
+                includeSuggestions: {
+                    type: "boolean",
+                    description: "Include unsaved suggested chains (default true).",
+                },
+            },
+        },
+        execute: async (raw: unknown) => {
+            const input = raw as {
+                catalog?: { kind?: "agents" | "models"; query?: string; offset?: number; limit?: number };
+                includeSuggestions?: boolean;
+            };
             const settings = await actions.settings();
             if ("error" in settings) return output(settings);
-            return output({ ...settings, suggestions: suggestions(settings).filter((item) => item.backups.length) });
+            const result: Record<string, unknown> = { ...settings };
+            const catalog = input.catalog;
+            if (catalog) {
+                const kind = catalog.kind ?? "models";
+                const query = catalog.query?.toLocaleLowerCase();
+                const items = (kind === "agents" ? settings.agents : settings.models).filter(
+                    (item) =>
+                        !query ||
+                        (typeof item === "string" ? item : `${item.providerID}/${item.id}`)
+                            .toLocaleLowerCase()
+                            .includes(query),
+                );
+                const offset = catalog.offset ?? 0;
+                const limit = catalog.limit;
+                const page = limit === undefined ? items.slice(offset) : items.slice(offset, offset + limit);
+                result[kind] = page;
+                result.catalog = {
+                    kind,
+                    offset,
+                    count: page.length,
+                    total: items.length,
+                    hasMore: offset + page.length < items.length,
+                    ...(offset + page.length < items.length && { nextOffset: offset + page.length }),
+                };
+            }
+            if (input.includeSuggestions !== false) {
+                result.suggestions = suggestions(settings).filter((item) => item.backups.length);
+            }
+            return output(result);
         },
     });
     editor.add({
@@ -48,6 +99,10 @@ export function registerTools(editor: ToolEditor, actions: Actions) {
                     minimum: 1,
                     maximum: 86400,
                     description: "Shared minimum cooldown.",
+                },
+                compact: {
+                    type: "boolean",
+                    description: "Return only save status, revision and applied rule names (default false).",
                 },
                 changes: {
                     type: "array",
@@ -77,12 +132,18 @@ export function registerTools(editor: ToolEditor, actions: Actions) {
                 },
             },
         },
-        execute: async (input, { sessionID, signal }) => {
+        execute: async (raw: unknown, { sessionID, signal }) => {
+            const input = raw as {
+                changes: { scope: string; name: string }[];
+                cooldownSeconds?: number;
+                compact?: boolean;
+            };
             const settings = await actions.settings();
             if ("error" in settings) return output(settings);
             let draft;
             try {
-                draft = buildDraft(settings, input);
+                const { compact: _compact, ...proposal } = input;
+                draft = buildDraft(settings, proposal);
             } catch (error) {
                 return output({ error: error instanceof Error ? error.message : "Invalid Fallback changes." });
             }
@@ -93,6 +154,14 @@ export function registerTools(editor: ToolEditor, actions: Actions) {
             // re-expand a glob or merge concurrent edits after approval.
             const result = await actions.settings(draft.input);
             if ("error" in result) return output({ error: result.error });
+            if (input.compact) {
+                return output({
+                    saved: true,
+                    revision: result.revision,
+                    applied: input.changes.map(({ scope, name }) => `${scope}:${name}`),
+                    ...(input.cooldownSeconds !== undefined && { cooldownSeconds: result.config.cooldownSeconds }),
+                });
+            }
             return output({ saved: true, config: result.config });
         },
     });

@@ -154,14 +154,33 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
 
         async function run() {
             let action = verb.toLowerCase();
-            const status = await actions.status(sessionID);
+            if (action === "reset") {
+                if (args.length) {
+                    await show("Use /fallback edit <agent> or /fallback edit <provider/model pattern>.");
+                    return;
+                }
+                const result = await actions.reset(sessionID);
+                await show("error" in result ? result.error : `Restored ${result.selected || "the preferred model"}.`);
+                return;
+            }
+            if (action && action !== "show" && action !== "init" && action !== "edit") {
+                await show("Use /fallback show, /fallback init, /fallback edit or /fallback reset.");
+                return;
+            }
+            if (args.length && (action !== "edit" || args.length !== 1)) {
+                await show("Use /fallback edit <agent> or /fallback edit <provider/model pattern>.");
+                return;
+            }
+            if (action === "show") return actions.report(sessionID);
+            const status =
+                !action || action === "init" || action === "edit" ? await actions.status(sessionID) : undefined;
             if (!action) {
                 action = await ask("Fallback", {
                     key: "choice",
                     type: "string",
                     required: true,
-                    title: `${status.agent || "Session"} · ${status.selected || "Server default"}`,
-                    description: statusLines(status, Date.now()).join("\n"),
+                    title: `${status!.agent || "Session"} · ${status!.selected || "Server default"}`,
+                    description: statusLines(status!, Date.now()).join("\n"),
                     options: [
                         { value: "show", label: "Show global configuration" },
                         { value: "init", label: "Review suggested chains" },
@@ -173,22 +192,14 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
                 if (action === "show") return actions.report(sessionID);
                 if (action === "done") return;
             }
-            if (args.length && (action !== "edit" || args.length !== 1)) {
-                await show("Use /fallback edit <agent> or /fallback edit <provider/model pattern>.");
-                return;
-            }
-            if (action === "reset") {
-                const result = await actions.reset(sessionID);
-                await show("error" in result ? result.error : `Restored ${result.selected || "the preferred model"}.`);
-                return;
-            }
             if (action !== "init" && action !== "edit") {
                 await show("Use /fallback show, /fallback init, /fallback edit or /fallback reset.");
                 return;
             }
+            const sessionStatus = status ?? (await actions.status(sessionID));
             const settings = await actions.settings();
             if ("error" in settings) return show(settings.error);
-            const draft = await configure(dialog, settings, action, status.agent ?? undefined, args[0]);
+            const draft = await configure(dialog, settings, action, sessionStatus.agent ?? undefined, args[0]);
             if (!draft || disposed) return;
             const saved = await actions.settings(draft.input);
             if ("error" in saved) await show(saved.error);
