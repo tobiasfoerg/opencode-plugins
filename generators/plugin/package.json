@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@opencode-plugins/create-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": "./bin/index.ts",
+  "dependencies": {
+    "bingo": "0.17.3",
+    "zod": "^4.4.3"
+  }
+}

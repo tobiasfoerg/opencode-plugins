@@ -43,7 +43,8 @@ a `LICENSE` identical to the repository license. Its `package.json` declares:
   `test:tear`; plugins with live checks also provide `test:live`. A new plugin
   with only a server and unit tests does not need Tear or live checks.
 
-Run `vp run create-plugin <slug>` to scaffold a plugin. Use
+Run `vp create plugin --no-interactive -- --name <slug>` to scaffold a plugin.
+See the [generator options](README.md#add-a-plugin) for optional features. Use
 `pnpm --filter opencode-<slug> verify` to run its unit, Tear, package,
 archive and live checks. `bash scripts/package.sh <slug>` packages the current
 version; `bash scripts/package.sh <slug>-v<X.Y.Z>` validates an exact release

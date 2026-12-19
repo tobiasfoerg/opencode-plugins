@@ -9,7 +9,6 @@
   "scripts": {
     "prepare": "vp config --no-agent",
     "verify": "bash scripts/verify.sh",
-    "create-plugin": "node scripts/create-plugin.ts",
     "coverage": "vp test --coverage",
     "typecheck": "vp check --no-fmt --no-lint",
     "lint": "vp lint --deny-warnings",

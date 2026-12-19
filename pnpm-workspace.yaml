@@ -1,5 +1,6 @@
 packages:
   - plugins/*
+  - generators/plugin
 
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
