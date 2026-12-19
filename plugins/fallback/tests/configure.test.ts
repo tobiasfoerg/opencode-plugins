@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
+import type { Plugin } from "@opencode/plugin";
+import type { ToolEditor } from "@opencode/plugin/promise/tool";
 import { buildDraft } from "../src/lib/configure.ts";
 import { validate } from "../src/lib/chains.ts";
 import { fallbackCommand, globalReport } from "../src/lib/command.ts";
 import { registerTools } from "../src/lib/tools.ts";
+import type { Save, Settings, Status } from "../src/lib/types.ts";
 
-const models = [
+type Forms = Plugin.Context["session"]["form"];
+type FormInput = Parameters<Forms["create"]>[0];
+type RegisteredTool = {
+    execute(
+        input: { changes: unknown[]; cooldownSeconds?: number },
+        context: { sessionID: string; signal: AbortSignal },
+    ): Promise<{ content: string }>;
+};
+
+const models: Settings["models"] = [
     { providerID: "a", id: "one", variants: ["fast"] },
     { providerID: "a", id: "two", variants: [] },
     { providerID: "b", id: "three", variants: ["careful"] },
@@ -25,53 +37,88 @@ test("global report includes disabled rules and ordered pattern backups without 
 });
 
 test("approval is scoped to the calling session and form; stops and disposal discard the proposal", async () => {
-    const forms = [];
-    const cancelled = [];
+    const forms: FormInput[] = [];
+    const cancelled: string[] = [];
     const command = fallbackCommand(
         {
+            async list() {
+                return [];
+            },
             async create(form) {
                 forms.push(form);
+                assert(form.id);
+                return {
+                    id: form.id,
+                    sessionID: form.sessionID,
+                    title: form.title,
+                    fields: form.fields,
+                } as Awaited<ReturnType<Forms["create"]>>;
             },
+            async get() {
+                throw new Error("Not implemented");
+            },
+            async reply() {},
             async cancel({ formID }) {
                 cancelled.push(formID);
             },
         },
-        {},
-    );
-    const tools = {};
-    const writes = [];
-    registerTools(
         {
-            add(tool) {
-                tools[tool.name] = tool;
+            async report() {},
+            async settings(): Promise<Settings> {
+                throw new Error("Not implemented");
             },
-        },
-        {
-            approve: command.approve,
-            async settings(input) {
-                if (input) writes.push(input);
-                return settings();
+            async status(): Promise<Status> {
+                throw new Error("Not implemented");
+            },
+            async reset(): Promise<Status> {
+                throw new Error("Not implemented");
             },
         },
     );
-    const ask = async (controller) => {
+    const tools: Record<string, RegisteredTool> = {};
+    const writes: Save[] = [];
+    const editor: ToolEditor = {
+        list: () => [],
+        get: () => undefined,
+        namespace() {},
+        add(tool) {
+            tools[tool.name] = tool as unknown as RegisteredTool;
+        },
+        update() {},
+        remove() {},
+    };
+    registerTools(editor, {
+        approve: command.approve,
+        async settings(input) {
+            if (input) writes.push(input);
+            return settings();
+        },
+        async status(): Promise<Status> {
+            throw new Error("Not implemented");
+        },
+    });
+    const ask = async (controller: AbortController) => {
         const result = tools.fallback_configure.execute(
             { changes: [], cooldownSeconds: 30 },
             { sessionID: "one", signal: controller.signal },
         );
         await new Promise((resolve) => setImmediate(resolve));
-        return { result, id: forms.at(-1).id };
+        const form = forms.at(-1);
+        assert(form?.id);
+        return { result, id: form.id };
     };
     const stop = new AbortController();
     const first = await ask(stop);
     command.settle("other", first.id, "save");
     command.settle("one", "wrong", "save");
     stop.abort();
-    assert.equal(JSON.parse((await first.result).content).cancelled, true);
+    const cancelledResult = JSON.parse((await first.result).content) as { cancelled?: boolean };
+    assert.equal(cancelledResult.cancelled, true);
     const second = await ask(new AbortController());
     command.settle("one", first.id, "save");
     await command.dispose();
-    assert.equal(JSON.parse((await second.result).content).cancelled, true);
+    const disposedResult = JSON.parse((await second.result).content) as { cancelled?: boolean };
+    assert.equal(disposedResult.cancelled, true);
     assert.deepEqual(cancelled, [first.id, second.id]);
     assert.deepEqual(writes, []);
 });
@@ -83,7 +130,7 @@ const settings = (
         cooldownSeconds: 600,
         disabled: { agents: ["helper"] },
     }),
-) => ({
+): Settings => ({
     revision: "rev",
     config,
     agents: ["helper", "other"],
@@ -100,6 +147,8 @@ test("builds immutable ordered snapshots, preserving exact variants and disabled
         ],
     });
     assert.deepEqual(result.input.config.agents.helper, ["a/one#fast", "b/three"]);
+    assert(result.input.config.patterns);
+    assert(result.input.config.disabled);
     assert.deepEqual(result.input.config.patterns["future/*"], ["a/one", "a/two"]);
     assert.deepEqual(result.input.config.disabled.agents, ["helper"]);
     assert.deepEqual(before.config.agents.helper, ["a/one#fast", "b/three"]);
@@ -120,6 +169,7 @@ test("supports toggle, delete and cooldown-only drafts", () => {
             { action: "disable", scope: "providers", name: "a" },
         ],
     });
+    assert(first.input.config.disabled);
     assert.equal(first.input.config.disabled.agents.includes("helper"), false);
     assert.equal(first.input.config.disabled.providers.includes("a"), true);
     const deleted = buildDraft(settings(), { changes: [{ action: "delete", scope: "agents", name: "helper" }] });

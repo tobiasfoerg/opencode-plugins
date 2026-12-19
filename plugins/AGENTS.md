@@ -10,6 +10,9 @@ Each `plugins/<name>/` directory is a package with its own `package.json`,
 - Keep each plugin’s unit tests, Tear models, fixtures and live checks in
   its own `tests/` directory. Reserve the repository’s `tests/` for checks
   that apply across packages.
+- Use `*.test.ts` for unit tests. Extend `../../tsconfig.base.json` from
+  the package. Keep source imports inside `src/` and avoid dependencies
+  on sibling plugins, including in tests.
 - Point `package.json` exports at the public entry points. For a Rune GUI,
   export `src/plugin.toml` as `./gui-experimental` and set its entry to `gui.ts`.
 - Include the public entries, implementations and any GUI manifest in release

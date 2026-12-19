@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test, vi } from "vite-plus/test";
+import type { StorageDomain } from "@opencode/plugin/promise/storage";
 import { configStore } from "../src/lib/config.ts";
-import { copyBackups, diagnostics, setDisabled, setupChain, statusLines } from "../src/lib/setup.ts";
+import { copyBackups, diagnostics, setDisabled, setupChain, statusLines, type Guide } from "../src/lib/setup.ts";
 import {
     available,
     catalog,
@@ -14,6 +15,7 @@ import {
     validate,
 } from "../src/lib/chains.ts";
 import { suggestions, validRef, visibleAgents } from "../src/lib/suggestions.ts";
+import type { Save, Settings } from "../src/lib/types.ts";
 
 const models = catalog([
     { providerID: "a", id: "one", variants: [{ id: "fast" }] },
@@ -82,6 +84,9 @@ test("diagnostics identify missing models, variants and entries beyond the retry
     assert.match(issues[1], /10 retries/);
     const lines = statusLines(
         {
+            agent: "helper",
+            selected: "b/two",
+            preferred: null,
             rule: "agent:helper",
             disabled: true,
             chain,
@@ -102,20 +107,26 @@ test("skip disabled, non-chat, absent and unsupported variants; never loop or ad
     assert(available(models, parseRef("a/one#default")));
     const manual = parseRef("c/other/manual");
     const first = fallback(chain, models, manual, undefined, 0, 10);
+    assert(first.target);
     assert.equal(first.target, "a/one#fast");
     const second = fallback(chain, models, parseRef(first.target), first, 500, 10);
+    assert(second.target);
     assert.equal(second.target, "b/two");
     const exhausted = fallback(chain, models, parseRef("b/two"), second, 20000, 10);
     assert.equal(exhausted.target, undefined);
     assert.equal(exhausted.failed["b/two"], 30000);
     const route = { ...second, preferred: format(manual) };
-    assert.equal(format(recover(chain, models, route, 9999)), "b/two");
-    assert.equal(format(recover(chain, models, route, 10000)), "c/other/manual");
-    assert.equal(fallback(["a/one#slow", "missing/nope"], models, manual, null, 0, 1).target, undefined);
+    const early = recover(chain, models, route, 9999);
+    assert(early);
+    assert.equal(format(early), "b/two");
+    const later = recover(chain, models, route, 10000);
+    assert(later);
+    assert.equal(format(later), "c/other/manual");
+    assert.equal(fallback(["a/one#slow", "missing/nope"], models, manual, undefined, 0, 1).target, undefined);
 });
 
 test("cooldowns respect the longer delay and cap untrusted provider hints at one day", () => {
-    const delay = (retryAfterMs) =>
+    const delay = (retryAfterMs: number) =>
         fallback(chain, models, parseRef("a/one"), undefined, 0, 60, { retryAfterMs }).failed["a/one"];
     assert.equal(delay(1000), 60000);
     assert.equal(delay(90000), 90000);
@@ -123,8 +134,9 @@ test("cooldowns respect the longer delay and cap untrusted provider hints at one
 });
 
 test("workspace limits cool down the provider's configured entries; model limits only affect one", () => {
+    type Failure = NonNullable<Parameters<typeof fallback>[6]>;
     const list = [...models, { providerID: "a", id: "another", variants: [] }];
-    const tryNext = (error) =>
+    const tryNext = (error: Failure) =>
         fallback(["a/one", "a/another", "b/two"], list, parseRef("a/one"), undefined, 0, 60, error);
     const metadata = { coverage: "all", resetsAt: new Date(120000).toISOString() };
     const google = { error: { details: [{ reason: "BudgetLimitError", metadata }] } };
@@ -158,13 +170,19 @@ test("classify retryable provider failures conservatively", () => {
 });
 
 test("native storage uses options until first save, protects revisions and leaves routes untouched", async () => {
-    const values = new Map([["route/s", { agent: "helper" }]]);
-    const storage = {
+    const values = new Map<string, unknown>([["route/s", { agent: "helper" }]]);
+    const storage: StorageDomain = {
         async get(key) {
-            return structuredClone(values.get(key));
+            return structuredClone(values.get(key)) as Awaited<ReturnType<StorageDomain["get"]>>;
         },
         async set(key, value) {
             values.set(key, structuredClone(value));
+        },
+        async remove(key) {
+            values.delete(key);
+        },
+        async scan() {
+            return { entries: [] };
         },
     };
     const options = { cooldownSeconds: 90 };
@@ -181,12 +199,15 @@ test("native storage uses options until first save, protects revisions and leave
         saves.map((s) => s.status),
         ["fulfilled", "rejected"],
     );
+    assert.equal(saves[1].status, "rejected");
+    assert(saves[1].reason instanceof Error);
     assert.match(saves[1].reason.message, /Reload/);
     const restored = await configStore({ storage, options: {} }).readConfig();
     assert.deepEqual(restored.config, config);
     assert.deepEqual(values.get("route/s"), { agent: "helper" });
     await assert.rejects(b.saveConfig(initial), /Reload/);
-    await assert.rejects(b.saveConfig({ ...restored, config: { cooldownSeconds: 0 } }), /Cooldown/);
+    const invalid = { ...restored, config: { cooldownSeconds: 0 } } as unknown as Save;
+    await assert.rejects(b.saveConfig(invalid), /Cooldown/);
     assert.deepEqual(values.get("config"), config);
     values.set("config", null);
     await assert.rejects(a.readConfig(), /Expected/);
@@ -196,73 +217,104 @@ test("native storage uses options until first save, protects revisions and leave
 test("setup cancels at any step, requires two distinct models and protects existing rules", async () => {
     const settings = { config, models, revision: "v1", agents: ["build", "helper"] };
     const before = structuredClone(settings);
-    const choices = ["agents:build", "a/one", "fast", "b/two", true];
+    const choices: (string | boolean)[] = ["agents:build", "a/one", "fast", "b/two", true];
+    const unused: Guide = {
+        select: async () => undefined,
+        confirm: async () => undefined,
+    };
     for (let i = 0; i < choices.length; i++) {
         const answers = choices.slice(0, i);
-        const next = async () => answers.shift();
-        assert.equal(await setupChain(settings, "build", { select: next, confirm: next }), undefined);
+        const guide: Guide = {
+            select: async () => {
+                const answer = answers.shift();
+                return typeof answer === "string" ? answer : undefined;
+            },
+            confirm: async () => {
+                const answer = answers.shift();
+                return typeof answer === "boolean" ? answer : undefined;
+            },
+        };
+        assert.equal(await setupChain(settings, "build", guide), undefined);
     }
     assert.deepEqual(settings, before);
     assert.equal(
         await setupChain(settings, "helper", {
-            select: (_, options) => {
+            select: async (_, options) => {
                 assert(!options.some((o) => o.value === "agents:helper"));
                 return "agents:helper";
+            },
+            confirm: async () => {
+                throw new Error("Unexpected confirmation");
             },
         }),
         undefined,
     );
-    await assert.rejects(setupChain({ ...settings, models: [models[0]] }, "build", {}), /at least two/);
+    await assert.rejects(setupChain({ ...settings, models: [models[0]] }, "build", unused), /at least two/);
 });
 
 // The host provides both identity helpers at load time.
-vi.mock("@opencode/plugin/tui", () => ({ Plugin: { define: (value) => value } }));
-vi.mock("@opencode/plugin/rpc", () => ({ Rpc: { define: (value) => value } }));
+vi.mock("@opencode/plugin/tui", () => ({ Plugin: { define: (value: unknown) => value } }));
+vi.mock("@opencode/plugin/rpc", () => ({ Rpc: { define: (value: unknown) => value } }));
 
 test("TUI palette uses the routed location and asks before saving an edited chain", async () => {
     const { default: tui } = await import("../src/tui.ts");
     const answers = ["agents:helper", "1", "remove", "done"];
     let confirmed = false;
-    let saved;
-    let message;
-    let commands;
-    const notify = {};
-    let toast;
+    const saved: { input?: Save } = {};
+    const currentSave = () => {
+        if (!saved.input) throw new Error("Expected a saved draft");
+        return saved.input;
+    };
+    let message: string | undefined;
+    let commands: {
+        slash?: unknown;
+        run(input?: string): void | false | Promise<void>;
+    }[] = [];
+    const notify: Record<string, (event: { data: unknown }) => void> = {};
+    let toastValue: { message: string; variant?: string } | undefined;
+    const currentToast = () => {
+        if (!toastValue) throw new Error("Expected a toast");
+        return toastValue;
+    };
     const client = {
         events: {
-            on(event, handler) {
+            on(event: string, handler: (event: { data: unknown }) => void) {
                 notify[event] = handler;
                 return () => {
                     delete notify[event];
                 };
             },
         },
-        async reset(input, options) {
+        async reset(input: { sessionID: string }, options: { location: { directory: string } }) {
             assert.equal(input.sessionID, "s");
             assert.equal(options.location.directory, "/project");
             return { selected: "a/one#fast" };
         },
-        async status(input, options) {
+        async status(input: { sessionID: string }, options: { location: { directory: string } }) {
             assert.deepEqual(input, { sessionID: "s" });
             assert.deepEqual(options.location, { directory: "/project" });
             return { selected: "a/one", chain, cooldowns: {} };
         },
-        async read() {
+        async read(): Promise<Settings> {
             return { config: structuredClone(config), models, agents: ["helper"], revision: "v1" };
         },
-        async save(input) {
-            saved = input;
-            return {};
+        async save(input: Save): Promise<Settings> {
+            saved.input = input;
+            return { config: input.config, revision: input.revision, models, agents: ["helper"] };
         },
     };
     const cleanup = tui.setup({
         keymap: {
-            layer(fn) {
-                commands = fn().commands;
+            layer(
+                fn: () => {
+                    commands: readonly { slash?: unknown; run(input?: string): void | false | Promise<void> }[];
+                },
+            ) {
+                commands = [...fn().commands];
             },
         },
         client: {
-            rpc(spec) {
+            rpc(spec: { id: string }) {
                 assert.equal(spec.id, "fallback");
                 return client;
             },
@@ -271,12 +323,12 @@ test("TUI palette uses the routed location and asks before saving an edited chai
         ui: {
             router: { current: () => ({ type: "session", sessionID: "s" }) },
             toast: {
-                show(value) {
-                    toast = value;
+                show(value: { message: string; variant?: string }) {
+                    toastValue = value;
                 },
             },
             dialog: {
-                select: ({ options }) => {
+                select: async ({ options }: { options: { value: string }[] }) => {
                     const answer = answers.shift();
                     if (answer !== undefined)
                         assert(
@@ -285,62 +337,64 @@ test("TUI palette uses the routed location and asks before saving an edited chai
                         );
                     return answer;
                 },
-                prompt: ({ title }) => {
+                prompt: async ({ title }: { title: string }) => {
                     assert.match(title, /Cooldown/);
                     return "120";
                 },
-                confirm: () => confirmed,
-                alert: (value) => {
+                confirm: async () => confirmed,
+                alert: async (value: { message: string }) => {
                     message = value.message;
                 },
             },
         },
-    });
+    } as unknown as Parameters<typeof tui.setup>[0]);
     assert(!commands.some((command) => command.slash));
     await commands[0].run();
-    assert.match(message, /a\/one#fast → c\/three → b\/two/);
+    assert.match(message!, /a\/one#fast → c\/three → b\/two/);
     await commands[1].run();
-    assert.equal(saved, undefined);
+    assert.equal(saved.input, undefined);
     confirmed = true;
     answers.push("agents:helper", "1", "remove", "1", "up", "done");
     await commands[1].run();
-    assert.equal(saved.revision, "v1");
-    assert.deepEqual(saved.config.agents.helper, ["b/two", "a/one#fast"]);
+    assert.equal(currentSave().revision, "v1");
+    assert.deepEqual(currentSave().config.agents.helper, ["b/two", "a/one#fast"]);
     answers.push("agents:helper", "toggle", "done");
     await commands[1].run();
-    assert.deepEqual(saved.config.disabled, { agents: ["helper"], providers: [] });
-    assert.deepEqual(saved.config.agents.helper, chain);
+    assert.deepEqual(currentSave().config.disabled, { agents: ["helper"], providers: [] });
+    assert.deepEqual(currentSave().config.agents.helper, chain);
     answers.push("agents:helper", "0", "variant", "default", "2", "remove", "add", "c/other/manual", "done");
     await commands[1].run();
-    assert.deepEqual(saved.config.agents.helper, ["a/one", "c/three", "c/other/manual"]);
+    assert.deepEqual(currentSave().config.agents.helper, ["a/one", "c/three", "c/other/manual"]);
     answers.push("providers:a", "0", "remove", "done");
     await commands[1].run();
-    assert.deepEqual(saved.config.providers, {});
+    assert.deepEqual(currentSave().config.providers, {});
     answers.push("providers:b", "b/two", "a/one", "default");
     await commands[2].run();
-    assert.deepEqual(saved.config.providers, { a: ["b/two"], b: ["b/two", "a/one"] });
-    assert.deepEqual(saved.config.agents, config.agents);
-    assert.equal(saved.config.cooldownSeconds, 600);
-    assert.match(message, /Saved the chain for b/);
+    assert.deepEqual(currentSave().config.providers, { a: ["b/two"], b: ["b/two", "a/one"] });
+    assert.deepEqual(currentSave().config.agents, config.agents);
+    assert.equal(currentSave().config.cooldownSeconds, 600);
+    assert.match(message!, /Saved the chain for b/);
     answers.push("cooldownSeconds");
     await commands[1].run();
-    assert.equal(saved.config.cooldownSeconds, 120);
+    assert.equal(currentSave().config.cooldownSeconds, 120);
     await commands[3].run();
-    assert.match(message, /Restored a\/one#fast/);
+    assert.match(message!, /Restored a\/one#fast/);
     const data = { sessionID: "s", from: "a/one", to: "b/two", agent: "build", reason: "HTTP 429" };
     notify.switched({ data: { ...data, sessionID: "other" } });
-    assert.equal(toast, undefined);
+    assert.equal(toastValue, undefined);
     notify.switched({ data });
-    assert.match(toast.message, /a\/one → b\/two · HTTP 429/);
+    assert.match(currentToast().message, /a\/one → b\/two · HTTP 429/);
     notify.blocked({ data: { sessionID: "s", reason: "Cooling down" } });
-    assert.equal(toast.message, "Cooling down");
-    assert.equal(toast.variant, "error");
-    cleanup();
+    assert.equal(currentToast().message, "Cooling down");
+    assert.equal(currentToast().variant, "error");
+    if (typeof cleanup !== "function") throw new Error("Expected TUI cleanup");
+    await cleanup();
     assert.deepEqual(notify, {});
 });
 
 test("suggestions use exact available refs and omit configured, default-covered and hidden agents", () => {
-    const settings = {
+    const settings: Settings = {
+        revision: "v1",
         config: validate({
             agents: { ready: ["a/one#fast", "b/two", "a/missing"], disabled: ["b/two"] },
             providers: { c: ["b/two"] },
@@ -374,7 +428,8 @@ test("suggestions use exact available refs and omit configured, default-covered 
 });
 
 test("suggestions retain empty backup recommendations and restrict free primaries to free backups", () => {
-    const settings = {
+    const settings: Settings = {
+        revision: "v1",
         config: validate({ agents: { source: ["x/main:free", "y/backup:free"] }, providers: {} }),
         models: [
             { providerID: "x", id: "main:free", variants: [] },
@@ -400,7 +455,7 @@ test("suggestions retain empty backup recommendations and restrict free primarie
 });
 
 test("bulk setup reviews once, prioritizes a matching primary across variants and preserves existing settings", async () => {
-    const settings = {
+    const settings: Settings = {
         config: validate({
             agents: { other: ["a/other", "c/other/manual"], ready: ["a/one", "b/two"] },
             cooldownSeconds: 127,
@@ -411,14 +466,17 @@ test("bulk setup reviews once, prioritizes a matching primary across variants an
         agentModels: { build: "a/one#fast", helper: "a/one", ready: "a/one", plan: "b/two" },
     };
     const before = structuredClone(settings);
-    const calls = [];
-    const guide = {
+    const calls: string[] = [];
+    const guide: Guide = {
+        select: async () => {
+            throw new Error("Unexpected custom selection");
+        },
         multi: async (title, choices) => {
             calls.push("select");
             assert.match(title, /1\/4 agents/);
             assert.match(choices[0].label, /build → b\/two/);
-            assert.match(choices[0].description, /a\/one#fast/);
-            assert.match(choices[0].description, /ready/);
+            assert.match(choices[0].description!, /a\/one#fast/);
+            assert.match(choices[0].description!, /ready/);
             return ["agents:build", "agents:helper", "agents:ready", "agents:title"];
         },
         confirm: async (_, lines) => {
@@ -430,6 +488,7 @@ test("bulk setup reviews once, prioritizes a matching primary across variants an
         },
     };
     const result = await setupChain(settings, "build", guide);
+    assert(result);
     assert.deepEqual(calls, ["select", "review"]);
     assert.equal(result.count, 2);
     assert.deepEqual(result.input, {
@@ -445,7 +504,8 @@ test("bulk setup reviews once, prioritizes a matching primary across variants an
 });
 
 test("free suffix, provider limits and disabled defaults constrain suggestions; copies preserve target primaries", () => {
-    const settings = {
+    const settings: Settings = {
+        revision: "v1",
         config: validate({ providers: { c: ["b/two"] }, disabled: { providers: ["c"] }, agents: { ready: ["b/two"] } }),
         agents: ["ready", "demo", "build", "plan", "helper", "title"],
         agentModels: {

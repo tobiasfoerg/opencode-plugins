@@ -1,13 +1,5 @@
 {
   "$schema": "https://json.schemastore.org/tsconfig",
-  "compilerOptions": {
-    "target": "ES2023",
-    "module": "NodeNext",
-    "strict": true,
-    "noEmit": true,
-    "skipLibCheck": true,
-    "allowImportingTsExtensions": true,
-    "types": ["node"]
-  },
-  "include": ["vite.config.ts"]
+  "extends": "./tsconfig.base.json",
+  "include": ["vite.config.ts", "scripts/*.ts", "tests/*.ts"]
 }

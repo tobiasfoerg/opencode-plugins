@@ -9,21 +9,24 @@
   "scripts": {
     "prepare": "vp config --no-agent",
     "verify": "bash scripts/verify.sh",
+    "create-plugin": "node scripts/create-plugin.ts",
+    "coverage": "vp test --coverage",
     "typecheck": "vp check --no-fmt --no-lint",
     "lint": "vp lint --deny-warnings",
     "fmt": "vp fmt",
     "check": "vp check --deny-warnings",
     "test": "vp test",
     "test:tear": "tear test --runs 200",
-    "test:fallback:live": "node plugins/fallback/tests/live/fallback.mjs"
+    "test:fallback:live": "pnpm --filter opencode-fallback run test:live"
   },
   "devDependencies": {
     "@anomaly/tear": "^0.4.0",
     "@opencode/cli": "2.6.4",
     "@opencode/plugin": "2.6.4",
     "@types/node": "^26.0.0",
+    "@vitest/coverage-v8": "5.1.2",
     "bun": "1.4.5",
-    "typescript": "^6.0.0",
+    "oxc-parser": "0.163.0",
     "vite-plus": "1.11.0"
   }
 }

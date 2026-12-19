@@ -98,7 +98,7 @@ try {
     probe.close();
     await mkdir(config, { recursive: true });
     const standalone = join(root, "fallback");
-    const source = process.env.FALLBACK_PLUGIN_DIR || resolve(import.meta.dirname, "../..");
+    const source = process.env.PLUGIN_DIR || process.env.FALLBACK_PLUGIN_DIR || resolve(import.meta.dirname, "../..");
     await cp(source, standalone, { recursive: true });
     // Let a real RPC save finish after OpenCode resolves the backup but
     // before it builds that model's request. Only the fixture has this hook.

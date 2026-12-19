@@ -25,6 +25,10 @@ type RouteRPC = {
     reset(input: { sessionID: string }): Promise<Result<Status>>;
 };
 type Request = { sessionID: string; agent: Agent; model: ModelRef };
+export function unwrap<T extends object>(result: Result<T>): T {
+    if ("error" in result) throw new Error(result.error);
+    return result;
+}
 type Retry = Request & { error: { status: number }; decision: { retry: false } | { retry: true; delay: number } };
 type Hooks = {
     prompt(input: { sessionID: string }): Promise<void>;
@@ -146,6 +150,9 @@ export async function openServer(data = new Map<string, unknown>()) {
         command: { async transform() {} },
         tool: { async transform() {} },
     } as unknown as Parameters<typeof plugin.setup>[0]);
+    async function dispose() {
+        if (typeof close === "function") await close();
+    }
     function activate(sessionID: string, agent: Agent) {
         (sessions[sessionID] ??= { agent }).agent = agent;
     }
@@ -178,6 +185,6 @@ export async function openServer(data = new Map<string, unknown>()) {
         // Without an explicit native policy, distinguish abstention from a veto.
         return !decision && event.decision === initial ? null : event.decision.retry;
     }
-    return { sessions, rpc, reset, prompt, request, fail, close, before, pin };
+    return { sessions, rpc, reset, prompt, request, fail, close: dispose, before, pin };
 }
 export type Server = Awaited<ReturnType<typeof openServer>>;

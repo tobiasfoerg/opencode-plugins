@@ -1,28 +1,43 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
 import { format, parseRef } from "../src/lib/chains.ts";
-import { openServer, paths } from "./plugin-host.ts";
+import { openServer, paths, unwrap, type Server } from "./plugin-host.ts";
 import { pending } from "./pending-retry.ts";
+
+type Prompted = NonNullable<Awaited<ReturnType<Server["prompt"]>>>;
+function requireRequest(value: Prompted | null): Prompted {
+    assert(value, "Expected a routed request");
+    return value;
+}
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}
 
 test("a replacement and cooldown saved from another project during lookup apply to this retry", async () => {
     const data = new Map();
     const app = await openServer(data);
     const editor = await openServer(data);
     try {
-        const request = await app.prompt("s", "general");
-        const { config, revision } = structuredClone(await editor.rpc.read());
+        const request = requireRequest(await app.prompt("s", "general"));
+        const { config, revision } = structuredClone(unwrap(await editor.rpc.read()));
         config.agents.general = [paths.general[0], paths.simple[1]];
         config.cooldownSeconds = 120;
-        let saved;
+        let saved: Awaited<ReturnType<typeof editor.rpc.save>> | undefined;
         app.before.list = async () => {
             saved = await editor.rpc.save({ config, revision });
         };
         const retry = await app.fail(request);
-        assert.deepEqual(saved.config, config, saved.error);
+        assert(saved);
+        const savedSettings = unwrap(saved);
+        assert.deepEqual(savedSettings.config, config);
         assert.equal(retry, true);
         assert.equal(format((await app.request("s")).model), paths.simple[1]);
-        const { cooldowns, lastFailure } = await app.rpc.status({ sessionID: "s" });
-        assert.equal(cooldowns[paths.general[0].split("#")[0]], lastFailure.at + 120000);
+        const status = await app.rpc.status({ sessionID: "s" });
+        assert.equal(status.cooldowns[paths.general[0].split("#")[0]], status.lastFailure!.at + 120000);
     } finally {
         await app.close();
         await editor.close();
@@ -30,21 +45,22 @@ test("a replacement and cooldown saved from another project during lookup apply 
 });
 
 test("a save waits for an in-progress switch and route write, independent retries can overlap", async () => {
-    const writes = [];
-    const data = new (class extends Map {
-        set(key, value) {
-            writes.push(value.pending ? `prepare:${key}` : key);
+    const writes: string[] = [];
+    const data = new (class extends Map<string, unknown> {
+        set(key: string, value: unknown) {
+            const pending = value && typeof value === "object" && "pending" in value && !!value.pending;
+            writes.push(pending ? `prepare:${key}` : key);
             return super.set(key, value);
         }
     })();
     const app = await openServer(data);
     const editor = await openServer(data);
-    const started = Promise.withResolvers();
-    const release = Promise.withResolvers();
+    const started = deferred();
+    const release = deferred();
     try {
-        const first = await app.prompt("one", "general");
-        const second = await app.prompt("two", "explore");
-        const { config, revision } = structuredClone(await editor.rpc.read());
+        const first = requireRequest(await app.prompt("one", "general"));
+        const second = requireRequest(await app.prompt("two", "explore"));
+        const { config, revision } = structuredClone(unwrap(await editor.rpc.read()));
         config.agents.general = [paths.general[0]];
         app.before.switchModel = async (id) => {
             if (id !== "one") return;
@@ -59,8 +75,8 @@ test("a save waits for an in-progress switch and route write, independent retrie
         await new Promise((resolve) => setImmediate(resolve));
         release.resolve();
         assert.equal(await switching, true);
-        const saved = await saving;
-        assert.deepEqual(saved.config, config, saved.error);
+        const saved = unwrap(await saving);
+        assert.deepEqual(saved.config, config);
         assert.deepEqual(writes, ["prepare:route/one", "prepare:route/two", "route/two", "route/one", "config"]);
         await assert.rejects(app.request("one"), /Fallback selection changed/);
     } finally {
@@ -73,17 +89,17 @@ test("a save waits for an in-progress switch and route write, independent retrie
 test("a manual variant change during lookup wins and keeps its native retry policy", async () => {
     const app = await openServer();
     try {
-        const first = await app.prompt("s", "general");
+        const first = requireRequest(await app.prompt("s", "general"));
         const manual = parseRef(paths.explore[0]);
         app.before.list = async () => {
             app.sessions.s.model = manual;
         };
         assert.equal(await app.fail(first), null);
         assert.deepEqual(app.sessions.s.model, manual);
-        const { config, revision } = structuredClone(await app.rpc.read());
+        const { config, revision } = structuredClone(unwrap(await app.rpc.read()));
         config.disabled = { agents: ["general"], providers: [] };
-        assert.deepEqual((await app.rpc.save({ config, revision })).config, config);
-        const pinned = await app.prompt("s", "general");
+        assert.deepEqual(unwrap(await app.rpc.save({ config, revision })).config, config);
+        const pinned = requireRequest(await app.prompt("s", "general"));
         assert.equal(await app.fail(pinned, { retry: true, delay: 500 }), true);
         assert.deepEqual((await app.request("s")).model, manual);
     } finally {
@@ -93,15 +109,17 @@ test("a manual variant change during lookup wins and keeps its native retry poli
 
 test("a failed preparation vetoes a native retry before the session switches", async () => {
     const app = await openServer(
-        new (class extends Map {
-            set(key, value) {
-                if (value.pending) throw new Error("Injected preparation failure");
+        new (class extends Map<string, unknown> {
+            set(key: string, value: unknown) {
+                if (value && typeof value === "object" && "pending" in value && value.pending) {
+                    throw new Error("Injected preparation failure");
+                }
                 return super.set(key, value);
             }
         })(),
     );
     try {
-        const request = await app.prompt("s", "general");
+        const request = requireRequest(await app.prompt("s", "general"));
         assert.equal(await app.fail(request, { retry: true, delay: 500 }), false);
         assert.equal(app.sessions.s.model, undefined);
         assert.equal(format((await app.request("s")).model), paths.general[0]);
@@ -124,7 +142,9 @@ test("a delayed model-selected event restores a manual pin displaced inside swit
         };
         assert.equal(await app.fail(backup, { retry: true, delay: 500 }), false);
         assert.deepEqual(app.sessions.s.model, manual);
-        assert.deepEqual((await app.prompt("s", "general")).model, manual);
+        const result = await app.prompt("s", "general");
+        assert(result);
+        assert.deepEqual(result.model, manual);
     } finally {
         await app.close();
     }
@@ -135,7 +155,9 @@ test("missing switch confirmation stops the retry and retains automatic ownershi
     try {
         app.before.confirmation = () => {};
         assert.equal(await app.fail(backup, { retry: true, delay: 500 }), false);
-        assert.equal(format(app.sessions.s.model), paths.general[2]);
+        const model = app.sessions.s.model;
+        assert(model);
+        assert.equal(format(model), paths.general[2]);
         await revoke(false);
         await assert.rejects(app.request("s"), /Fallback selection changed/);
         assert.equal(await app.prompt("s", "general"), null);
@@ -149,11 +171,17 @@ test("returning to the previous backup after a failed write preserves the manual
     try {
         data.rejectWrite = true;
         assert.equal(await app.fail(backup, { retry: true, delay: 500 }), false);
-        assert.equal(format(app.sessions.s.model), paths.general[2]);
+        const model = app.sessions.s.model;
+        assert(model);
+        assert.equal(format(model), paths.general[2]);
         await revoke(true);
         await app.pin("s", backup.model);
-        assert.deepEqual((await app.prompt("s", "general")).model, backup.model);
-        assert.deepEqual((await app.prompt("s", "general")).model, backup.model);
+        const first = await app.prompt("s", "general");
+        assert(first);
+        assert.deepEqual(first.model, backup.model);
+        const second = await app.prompt("s", "general");
+        assert(second);
+        assert.deepEqual(second.model, backup.model);
         const status = await app.rpc.status({ sessionID: "s" });
         assert.equal(status.disabled, true);
         assert.equal(status.preferred, null);
@@ -168,7 +196,9 @@ for (const timing of ["late event", "failed recovery write"]) {
         try {
             data.rejectWrite = true;
             assert.equal(await app.fail(backup, { retry: true, delay: 500 }), false);
-            assert.equal(format(app.sessions.s.model), paths.general[2]);
+            const model = app.sessions.s.model;
+            assert(model);
+            assert.equal(format(model), paths.general[2]);
             await revoke(true);
         } finally {
             await app.close();
@@ -184,10 +214,14 @@ for (const timing of ["late event", "failed recovery write"]) {
                 };
             } else data.rejectWrite = true;
             await fresh.pin("s", backup.model);
-            assert.deepEqual((await fresh.prompt("s", "general")).model, backup.model);
+            const first = await fresh.prompt("s", "general");
+            assert(first);
+            assert.deepEqual(first.model, backup.model);
             assert.equal(data.rejectWrite, false);
             assert.equal(fresh.before.list, undefined);
-            assert.deepEqual((await fresh.prompt("s", "general")).model, backup.model);
+            const second = await fresh.prompt("s", "general");
+            assert(second);
+            assert.deepEqual(second.model, backup.model);
         } finally {
             await fresh.close();
         }

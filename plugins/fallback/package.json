@@ -14,6 +14,13 @@
     "LICENSE",
     "README.md"
   ],
+  "scripts": {
+    "test": "cd ../.. && vp test plugins/fallback",
+    "test:tear": "tear test --runs 200",
+    "test:live": "node tests/live/fallback.mjs",
+    "verify": "bash ../../scripts/verify.sh fallback",
+    "package": "bash ../../scripts/package.sh fallback"
+  },
   "exports": {
     ".": "./src/server.ts",
     "./tui": "./src/tui.ts",
