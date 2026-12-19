@@ -1,14 +1,30 @@
 {
+  "$schema": "https://json.schemastore.org/package.json",
   "name": "opencode-fallback",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
   "description": "Per-agent and provider fallback chains with automatic recovery for OpenCode V2.",
   "type": "module",
+  "files": [
+    "src/*.ts",
+    "src/lib/*.ts",
+    "src/plugin.toml",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "cd ../.. && vp test plugins/fallback",
+    "test:tear": "tear test --runs 200",
+    "test:live": "node tests/live/fallback.mjs",
+    "verify": "bash ../../scripts/verify.sh fallback",
+    "package": "bash ../../scripts/package.sh fallback"
+  },
   "exports": {
-    ".": "./server.ts",
-    "./tui": "./tui.ts",
-    "./gui-experimental": "./gui/plugin.toml",
-    "./rpc": "./rpc.ts"
+    ".": "./src/server.ts",
+    "./tui": "./src/tui.ts",
+    "./gui-experimental": "./src/plugin.toml",
+    "./rpc": "./src/rpc.ts"
   }
 }

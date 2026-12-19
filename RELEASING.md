@@ -1,7 +1,15 @@
-# Releasing Fallback
+# Releasing plugins
 
-The repository distributes Fallback directly from GitHub. Keep both packages
-private in `package.json` to prevent accidental npm publication.
+The repository distributes each plugin directly from GitHub Releases. Keep
+every plugin package private in `package.json` to prevent accidental npm
+publication.
+
+A plugin lives in `plugins/<slug>/`. Its release tag is
+`<slug>-v<X.Y.Z>`; for example, Fallback releases are tagged
+`fallback-v0.1.0`. The slug must be lowercase kebab-case, the package name must
+be `opencode-<slug>`, and the same version must appear in the plugin's
+`package.json`, its `src/plugin.toml` when it has a Rune GUI, and a populated
+`## X.Y.Z` section in its changelog.
 
 ## First publication
 
@@ -18,6 +26,32 @@ private in `package.json` to prevent accidental npm publication.
    `opencode plugin add 'github:tobiasfoerg/opencode-plugins#main::path:plugins/fallback'`.
    Check `/fallback show`, open `/fallback init` and cancel, and confirm the
    terminal and Rune editors load.
+
+## Plugin package contract
+
+Each plugin directory contains `package.json`, `README.md`, `CHANGELOG.md` and
+a `LICENSE` identical to the repository license. Its `package.json` declares:
+
+- `private: true`, name `opencode-<slug>` and a stable `X.Y.Z` version;
+- `exports` pointing at public entry files (and `./gui-experimental` pointing
+  at `src/plugin.toml` for a Rune GUI);
+- `files`, the exact archive allowlist: `README.md`, `LICENSE`, `CHANGELOG.md`,
+  `src/*.ts`, `src/lib/*.ts`, and `src/plugin.toml` when the plugin has a Rune
+  GUI. Public entries and implementations must match these patterns; tests,
+  fixtures and development configuration stay out of the archive;
+- scripts `test`, `verify` and `package`. Plugins with Tear models also provide
+  `test:tear`; plugins with live checks also provide `test:live`. A new plugin
+  with only a server and unit tests does not need Tear or live checks.
+
+Run `vp run create-plugin <slug>` to scaffold a plugin. Use
+`pnpm --filter opencode-<slug> verify` to run its unit, Tear, package,
+archive and live checks. `bash scripts/package.sh <slug>` packages the current
+version; `bash scripts/package.sh <slug>-v<X.Y.Z>` validates an exact release
+tag and packages it; `bash scripts/package.sh --all` packages every plugin.
+`bash scripts/verify-package.sh <tag>` checks an existing archive, checksum
+and release notes, extracts the archive to a temporary directory and verifies
+its complete file list and contents against the plugin's `files` allowlist.
+Live checks receive the extracted plugin directory in `PLUGIN_DIR`.
 
 ## Review policy
 
@@ -49,32 +83,70 @@ use **Actions → OpenCode PR review → Run workflow** on `main` with the PR nu
 Only admins can create `*-v*` tags. Nobody can move or delete them under
 these rules. Check the version and commit **before** pushing a tag.
 
+## Continuous integration
+
+[CI](.github/workflows/ci.yml) runs on pull requests, pushes to `main` and as
+the verification job for releases. It has read-only repository permissions and
+never publishes anything.
+
+- The `repository` job validates release tags, determines affected plugins and
+  runs formatting, lint, type checks, repository tests and dependency audits.
+  A release tag must be
+  strictly formed `<slug>-v<X.Y.Z>`, point at a commit on `main`, and match the
+  plugin's manifest before tests can continue.
+- Plugin jobs run only for plugins affected by the change. A change under one
+  `plugins/<slug>/` directory selects that plugin; changes to repository-wide
+  files, the lockfile, workflows or deleted/shared plugin paths select every
+  plugin. Each selected plugin runs its unit tests with coverage, existing
+  Tear tests, builds its package and runs archive and live checks against the
+  extracted archive. A new plugin with only unit tests skips absent Tear and
+  live checks.
+- The dependency audit fails on high or critical vulnerabilities in production
+  dependencies. Existing development dependency advisories are reported in the
+  job log and step summary but are advisory and do not fail the run. Review
+  them when updating the lockfile.
+- The final `check` job aggregates all results and remains the required status
+  check for `main`. An empty diff runs every plugin.
+
 ## Cut a release
 
-1. Set the same `X.Y.Z` version in `plugins/fallback/package.json` and
-   `plugins/fallback/gui/plugin.toml`. Move `Unreleased` entries in
-   `plugins/fallback/CHANGELOG.md` under a new `## X.Y.Z` heading using
-   `- ` bullets. Leave `## Unreleased` above it. Update the [plugin guide](plugins/fallback/README.md) examples and review
-   any changes to provider routing, permissions or stored settings.
-2. Merge through a passing pull request. [CI](.github/workflows/ci.yml) runs on
-   pull requests and pushes to `main`. It type-checks, runs unit and Tear tests, packages the
-   plugin, and runs an isolated OpenCode server against the extracted archive.
-3. From a clean, up-to-date `main`, tag the reviewed commit. For example:
+1. Set the same `X.Y.Z` version in `plugins/<slug>/package.json` and, when the
+   plugin has a GUI, `plugins/<slug>/src/plugin.toml`. Move `Unreleased` entries
+   in `plugins/<slug>/CHANGELOG.md` under a new `## X.Y.Z` heading using
+   `- ` bullets. Leave `## Unreleased` above it. Update the plugin's `README.md`
+   examples and review any changes to permissions or stored settings.
+2. Run `vp run verify` from the repository root to verify the repository and
+   every plugin locally, or `pnpm --filter opencode-<slug> verify` for just the
+   plugin. Merge through a passing pull request.
+3. From a clean, up-to-date `main`, create an annotated tag on the reviewed
+   commit. For example:
 
    ```sh
-   git tag -a fallback-v0.1.0 -m "Fallback 0.1.0"
-   git push origin fallback-v0.1.0
+    git tag -s sample-clock-v0.1.0 -m "Sample Clock 0.1.0"
+    git push origin sample-clock-v0.1.0
    ```
 
-4. Only a `fallback-v*` tag push starts [Release Fallback](.github/workflows/release.yml).
-   It calls CI again on the tagged commit and verifies the tag matches both manifests.
-   The release job publishes the tested archive, SHA-256 checksum, installation
-   command and version-specific changelog to GitHub Releases. Verify the tag install
-   using the command in the release notes.
+4. Only a `*-v*` tag push starts [Release](.github/workflows/release.yml). The
+   workflow first validates the tag syntax, then calls CI again on the tagged
+   commit. CI confirms the tag points to a commit on `main`, matches the plugin
+   manifests and changelog, and produces the archive after testing it. The
+   verified plugin job uploads the archive, checksum and release notes as an
+   artifact named `plugin-package-<slug>`.
+5. The `publish` job has repository contents write permission, downloads only
+   that tested artifact, verifies the archive checksum and filename, appends the
+   installation command for `plugins/<slug>` to the release notes and creates
+   the GitHub Release with `gh release create --verify-tag`. It does not check
+   out or rebuild the code. Verify the tag install using the command in the
+   release notes.
 
-For a local dry run, run the [development checks](plugins/fallback/README.md#development) and
-`bash scripts/package.sh fallback-v0.1.0`. Inspect `dist/` before tagging. This command
-does not create a tag or contact GitHub.
+The release archive is named `<slug>-v<X.Y.Z>.tar.gz` and extracts to a single
+`<slug>/` directory containing `package.json` and the paths matched by the
+plugin's `files` allowlist. The release includes the `.sha256` checksum as an
+asset and uses the generated Markdown as the release description.
+
+For a local dry run, run `vp run verify` or the commands in the
+[plugin package contract](#plugin-package-contract) and inspect `dist/` before
+tagging. These commands do not create a tag or contact GitHub.
 
 If a job fails due to a transient error, rerun it in Actions. If a release
 needs a code change, publish a new patch version. Keep published tags fixed

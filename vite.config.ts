@@ -11,14 +11,23 @@ export default defineConfig({
         sortPackageJson: false,
         overrides: [{ files: ["**/*.{json,yml,yaml,md}"], options: { tabWidth: 2 } }],
     },
-    test: { include: ["tests/**/*.test.{mjs,ts}"] },
+    test: {
+        include: ["tests/**/*.test.{mjs,ts}", "plugins/*/tests/**/*.test.{mjs,ts}"],
+        coverage: {
+            enabled: process.env.VITEST_COVERAGE === "true",
+            provider: "v8",
+            include: [`plugins/${process.env.COVERAGE_PLUGIN || "*"}/src/lib/*.ts`],
+            exclude: ["**/types.ts"],
+            reporter: ["text", "html", "lcov"],
+        },
+    },
     lint: {
         jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
         rules: { "vite-plus/prefer-vite-plus-imports": "error" },
         overrides: [
             // These validators deliberately reject ASCII control characters in model IDs.
             {
-                files: ["plugins/fallback/chains.ts", "plugins/fallback/gui/patterns.ts"],
+                files: ["plugins/fallback/src/lib/chains.ts", "plugins/fallback/src/lib/patterns.ts"],
                 rules: { "no-control-regex": "off" },
             },
         ],

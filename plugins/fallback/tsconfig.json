@@ -1,12 +1,6 @@
 {
-  "compilerOptions": {
-    "target": "ES2023",
-    "module": "NodeNext",
-    "strict": true,
-    "skipLibCheck": true,
-    "allowImportingTsExtensions": true,
-    "noEmit": true,
-    "types": ["node"]
-  },
-  "include": ["*.ts"]
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "../../tsconfig.base.json",
+  "include": ["src/*.ts", "src/lib/*.ts"],
+  "exclude": ["src/gui.ts", "src/lib/gui.ts", "src/lib/gui-*.ts"]
 }

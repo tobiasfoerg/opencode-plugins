@@ -1,18 +1,60 @@
-name: Release Fallback
+name: Release
 
 on:
   push:
-    tags: ["fallback-v*"]
+    tags: ["*-v*"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  release-tag:
+    name: validate tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      plugin: ${{ steps.tag.outputs.plugin }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Validate release tag
+        id: tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "Release workflow must run from a tag" >&2
+            exit 1
+          fi
+          tag="$REF_NAME"
+          if [[ ! "$tag" =~ ^([a-z][a-z0-9]*(-[a-z0-9]+)*)-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "plugin=${BASH_REMATCH[1]}"
+            echo "version=${BASH_REMATCH[3]}"
+          } >> "$GITHUB_OUTPUT"
+
   verify:
+    name: verify tag
+    needs: release-tag
     uses: ./.github/workflows/ci.yml
 
   publish:
-    needs: verify
+    name: publish release
+    needs:
+      - release-tag
+      - verify
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -20,16 +62,31 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fallback
+          name: plugin-package-${{ needs.release-tag.outputs.plugin }}
       - name: Publish tested archive and checksum
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-tag.outputs.tag }}
+          PLUGIN: ${{ needs.release-tag.outputs.plugin }}
+          VERSION: ${{ needs.release-tag.outputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          archive="$GITHUB_REF_NAME.tar.gz"
-          sha256sum -c "$archive.sha256"
-          notes="$GITHUB_REF_NAME.md"
+          set -euo pipefail
+          test "$TAG" = "$REF_NAME"
+          [[ "$PLUGIN" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          archive="$TAG.tar.gz"
+          checksum="$archive.sha256"
+          notes="$TAG.md"
+          test -f "$archive"
+          test -f "$checksum"
           test -s "$notes"
-          printf "\nInstall: \`opencode plugin add '%s'\`\n" "github:$GH_REPO#$GITHUB_REF_NAME::path:plugins/fallback" >> "$notes"
-          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
-            --verify-tag --title "Fallback ${GITHUB_REF_NAME#fallback-}" --notes-file "$notes"
+          grep -q '^- ' "$notes"
+          test "$(awk 'NF { count++ } END { print count + 0 }' "$checksum")" = 1
+          test "$(awk 'NF == 2 { print $2 }' "$checksum")" = "$archive"
+          sha256sum -c "$checksum"
+          title="${PLUGIN^} $VERSION"
+          printf "\nInstall: \`opencode plugin add '%s'\`\n" "github:$GH_REPO#$TAG::path:plugins/$PLUGIN" >> "$notes"
+          gh release create "$TAG" "$archive" "$checksum" \
+            --verify-tag --title "$title" --notes-file "$notes"

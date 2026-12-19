@@ -1,5 +1,0 @@
-{
-  "extends": "../plugins/fallback/tsconfig.json",
-  "compilerOptions": { "rootDir": ".." },
-  "include": ["**/*.tear.ts"]
-}
