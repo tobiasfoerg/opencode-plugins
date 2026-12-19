@@ -3,16 +3,19 @@ import ui from "@opencode/ui";
 import type { Settings } from "./types";
 import { connect, unavailable } from "./gui-client";
 import {
-    copyBackups,
-    diagnostics,
-    expand,
+    copySources,
+    diagnosticsFor,
+    expandFor,
     isDisabled,
+    modelIndexFor,
+    modelsForProvider,
+    providersFor,
     selectCopies,
     setDisabled,
     setupChain,
     snapshotModels,
     validPattern,
-    visibleAgents,
+    visibleAgentsFor,
     type Guide,
 } from "./setup";
 import { base, ruleDetails, targets, updateChain } from "./gui-rules";
@@ -43,8 +46,14 @@ export default plugin.defineWindow((ctx) => {
         confirm: (title, body) =>
             Dialog.ConfirmAsync({ title, body: `Server: ${server || current()}\n${body}`, confirmLabel: "Save" }),
     };
+    let cooldownEdits = 0;
     seconds.Changed.Connect(() => {
-        if (!busy && state && Server.CanWrite()) edit();
+        if (busy || !state || !Server.CanWrite()) return;
+        cooldownEdits++;
+        // The first edit enables Save and marks the draft dirty. Later
+        // keystrokes update the host editor in place; reading Text() when
+        // saving picks up the latest value without rebuilding the page.
+        if (!dirty || error) edit();
     });
 
     function resetPicker() {
@@ -220,7 +229,15 @@ export default plugin.defineWindow((ctx) => {
         items.push(button("init", "Review suggested chains", init, dirty));
         const { rules, storedChain, origin, pattern, inherited, chain } = ruleDetails(state, scope, name);
         const version = changed.Version();
-        const stillEditing = () => !busy && changed.Version() === version && current() === server && Server.CanWrite();
+        function guardDialog() {
+            const edits = cooldownEdits;
+            return () =>
+                !busy &&
+                edits === cooldownEdits &&
+                changed.Version() === version &&
+                current() === server &&
+                Server.CanWrite();
+        }
         function setChain(entries: string[]) {
             if (!name || busy) return;
             updateChain(config, scope, name, rules, entries);
@@ -257,7 +274,7 @@ export default plugin.defineWindow((ctx) => {
                     "Choose a rule",
                     name,
                     (scope === "agents"
-                        ? [...new Set([...visibleAgents(state), ...Object.keys(config.agents)])]
+                        ? [...new Set([...visibleAgentsFor(state), ...Object.keys(config.agents)])]
                         : [...new Set([...targets(state, scope), ...(name ? [name] : [])])]
                     ).map((value) => ({
                         value,
@@ -274,12 +291,13 @@ export default plugin.defineWindow((ctx) => {
             ]),
         );
         if (scope === "patterns") {
-            const matchesForPattern = name && validPattern(name) ? expand(name, state.models) : [];
+            const matchesForPattern = name && validPattern(name) ? expandFor(state, name) : [];
             items.push(
                 hint(
                     "Source patterns include future matches. Each matching model keeps its variant and uses only the saved backups.",
                 ),
                 button("new-pattern", "New model pattern", async () => {
+                    const stillEditing = guardDialog();
                     const entered = (
                         await Dialog.PromptAsync({ title: "Source model pattern", placeholder: "openai/* or */*free" })
                     )?.trim();
@@ -302,6 +320,7 @@ export default plugin.defineWindow((ctx) => {
             if (storedChain.length)
                 items.push(
                     button("rename-pattern", "Edit source pattern", async () => {
+                        const stillEditing = guardDialog();
                         const entered = (
                             await Dialog.PromptAsync({ title: "Edit source pattern", initial: name })
                         )?.trim();
@@ -346,12 +365,7 @@ export default plugin.defineWindow((ctx) => {
                 );
         }
         if (scope === "agents" && !storedChain.length && chain.length && !inherited) {
-            const copies = new Map<string, string[]>();
-            for (const [source, entries] of Object.entries(config.agents)) {
-                if (isDisabled(config, "agents", source)) continue;
-                const copied = copyBackups(state, entries, [name]).agents[name];
-                if (copied) copies.set(source, copied);
-            }
+            const copies = copySources(state, name);
             if (copies.size)
                 items.push(
                     select(
@@ -373,17 +387,10 @@ export default plugin.defineWindow((ctx) => {
                 button("apply", "Apply backups to other agents", async () => {
                     if (!state) return;
                     const draft = state;
-                    const version = changed.Version();
+                    const stillEditing = guardDialog();
                     try {
                         const copies = await selectCopies(draft, storedChain, guide);
-                        if (
-                            !copies ||
-                            state !== draft ||
-                            current() !== server ||
-                            !Server.CanWrite() ||
-                            changed.Version() !== version
-                        )
-                            return;
+                        if (!copies || state !== draft || !stillEditing()) return;
                         Object.assign(config.agents, copies);
                         edit();
                         Toast.Info(`Added backups to draft: ${Object.keys(copies).join(", ")}`);
@@ -421,8 +428,8 @@ export default plugin.defineWindow((ctx) => {
                           : "No automatic fallback for this provider.",
                 ),
             );
-        for (const warning of diagnostics(chain, state.models)) items.push(hint(warning));
-        const byModel = new Map(state.models.map((m) => [`${m.providerID}/${m.id}`, m]));
+        for (const warning of diagnosticsFor(state, chain)) items.push(hint(warning));
+        const byModel = modelIndexFor(state);
         if (!storedChain.length && chain.length)
             items.push(hint(`${inherited ? "Agent primary" : "Current primary"}: ${chain[0]}`));
         for (let i = 0; i < storedChain.length; i++) {
@@ -460,11 +467,8 @@ export default plugin.defineWindow((ctx) => {
                 ]),
             );
         }
-        const providers = [...new Set(state.models.map((m) => m.providerID))].sort();
-        const options = state.models
-            .filter((m) => m.providerID === provider)
-            .map((m) => m.id)
-            .sort();
+        const providers = providersFor(state);
+        const options = modelsForProvider(state, provider);
         const chosen = byModel.get(`${provider}/${model}`);
         const duplicate = chain.some((entry) => base(entry) === `${provider}/${model}`);
         const canAdd = name && (!inherited || overriding);
@@ -514,6 +518,7 @@ export default plugin.defineWindow((ctx) => {
                     "snapshot-pattern",
                     "Add backups by pattern",
                     async () => {
+                        const stillEditing = guardDialog();
                         const entered = (
                             await Dialog.PromptAsync({ title: "Match backups", placeholder: "*/*free" })
                         )?.trim();

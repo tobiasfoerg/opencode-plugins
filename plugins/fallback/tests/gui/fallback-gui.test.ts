@@ -302,6 +302,60 @@ test("an unsaved draft cannot be written to another server or via a read-only co
     assert.match(text(), /Could not reach/);
 });
 
+test("cooldown typing redraws once for dirty state, keeps the async guard, and saves the latest text", async () => {
+    const { state, commands, calls, get, text, press, flush, signals } = windowHost();
+    await commands.edit.run();
+    await flush();
+    const changed = signals[0];
+    if (!changed) throw new Error("Expected the page signal");
+    const settled = changed.Version();
+    assert.equal(settled, 2);
+    assert.equal(get("save").disabled, true);
+    const editor = get("seconds").editor!;
+    editor.SetText("3");
+    assert.equal(changed.Version(), settled + 1);
+    assert.match(text(), /Unsaved/);
+    editor.SetText("30");
+    editor.SetText("45");
+    assert.equal(changed.Version(), settled + 1);
+    assert.equal(editor.Text(), "45");
+    await press("save");
+    const save = calls.at(-1);
+    if (!save) throw new Error("Expected a save call");
+    assert.equal(save.method, "save");
+    assert.equal((save.input as { config: { cooldownSeconds: number } }).config.cooldownSeconds, 45);
+    assert.equal(state.settings.config.cooldownSeconds, 45);
+});
+
+test("cooldown typing in a dirty draft invalidates an outstanding backup confirmation", async () => {
+    const { state, get, text, change, press, flush } = windowHost();
+    text();
+    await flush();
+    change("scope", "patterns");
+    state.answers.push("a/*");
+    await press("new-pattern");
+    const editor = get("seconds").editor!;
+    editor.SetText("30");
+    state.confirm = true;
+    state.onConfirm = () => editor.SetText("45");
+    state.answers.push("b/*", "b/two");
+    await press("snapshot-pattern");
+    assert.equal(editor.Text(), "45");
+    assert.doesNotMatch(text(), /Backup 1/);
+});
+
+test("server-loaded cooldown text does not dirty the draft while the load is busy", async () => {
+    const { state, commands, get, press, flush, signals } = windowHost();
+    state.settings.config.cooldownSeconds = 123;
+    await commands.edit.run();
+    await flush();
+    assert.equal(signals[0]?.Version(), 2);
+    assert.equal(get("seconds").editor!.Text(), "123");
+    assert.equal(get("save").disabled, true);
+    await press("save");
+    assert.equal(state.settings.config.cooldownSeconds, 123);
+});
+
 test("Rune palette status shows the active chain and cooldown", async () => {
     const { state, commands } = windowHost();
     assert.equal(commands.show.slash, undefined);

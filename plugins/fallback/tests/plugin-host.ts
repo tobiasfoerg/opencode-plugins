@@ -41,17 +41,18 @@ type Hooks = {
 export async function openServer(data = new Map<string, unknown>()) {
     const sessions: Record<string, Session> = {};
     const agents = new Map<string, { id: string; model: ModelRef }>();
-    let transform: (editor: object) => void;
+    let transform: ((editor: object) => void) | undefined;
     function reload() {
         // OpenCode replays transforms from the original agent definitions.
         for (const [id, refs] of Object.entries(paths)) {
             agents.set(id, { id, model: parseRef(id in named ? base : refs[0]) });
         }
-        transform({
+        transform?.({
             get: (id: string) => agents.get(id),
             update: (id: string, edit: (agent: { model: ModelRef }) => void) => edit(agents.get(id)!),
         });
     }
+    reload();
     const models = [...new Set([base, ...Object.values(paths).flat()].map((ref) => ref.split("#")[0]))].map((ref) => ({
         ...parseRef(ref),
         variants: ["low", "high"],
@@ -59,6 +60,7 @@ export async function openServer(data = new Map<string, unknown>()) {
     const hooks = {} as Hooks;
     const before: {
         list?: () => Promise<void>;
+        reload?: () => Promise<void>;
         switchModel?: (sessionID: string) => Promise<void>;
         confirmation?: (publish: () => Promise<void>) => void;
     } = {};
@@ -113,6 +115,7 @@ export async function openServer(data = new Map<string, unknown>()) {
                 reload();
             },
             async reload() {
+                if (before.reload) await before.reload();
                 reload();
             },
         },

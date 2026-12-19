@@ -4,6 +4,7 @@ import type { Config, ModelEntry, ModelRef, SwitchNotice } from "./types.ts";
 import type { Route, Selection, Session, Stored } from "./server-routes.ts";
 
 type Dependencies = {
+    inactive: (sessionID: string) => Promise<boolean>;
     primary: WeakMap<ModelRef, string | false>;
     inventory: () => Promise<ModelEntry[]>;
     withConfig: <T>(callback: (config: Config) => Promise<T>) => Promise<T>;
@@ -18,18 +19,19 @@ export function serverRetry(deps: Dependencies) {
 
     async function decideRetry(event: SessionRetry, current: Config, choices: ModelEntry[]) {
         const { sessionID, agent, model } = event;
+        const currentRef = format(model);
         const info = await session(sessionID);
-        if ((info.agent && info.agent !== agent) || (info.model && format(info.model) !== format(model))) return;
+        if ((info.agent && info.agent !== agent) || (info.model && format(info.model) !== currentRef)) return;
         const { stored, route, manual } = await selection(sessionID, info);
         const provider = route?.provider || model.providerID;
         // A backup may match its own pattern. Keep retries on the original
         // source, even if a provider rule chose a different first model.
-        const source = route?.source ?? route?.preferred ?? format(model);
+        const source = route?.source ?? route?.preferred ?? currentRef;
         const chain = chainFor(current, agent, provider, source);
         if (!chain.length) {
             // A native retry would reuse our pinned backup after its rule
             // disappeared. Leave native retries on the user's model alone.
-            if (route && route.target === format(model) && route.target !== route.preferred && event.decision.retry) {
+            if (route && route.target === currentRef && route.target !== route.preferred && event.decision.retry) {
                 event.decision = { retry: false };
             }
             return;
@@ -47,10 +49,10 @@ export function serverRetry(deps: Dependencies) {
             agent,
             provider,
             source,
-            target: choice.target || format(model),
+            target: choice.target || currentRef,
             failed: choice.failed,
-            lastFailure: { model: format(model), reason, at },
-            preferred: route?.manual || manual ? route?.preferred || format(model) : format(parseRef(chain[0])),
+            lastFailure: { model: currentRef, reason, at },
+            preferred: route?.manual || manual ? route?.preferred || currentRef : format(parseRef(chain[0])),
             manual: route?.manual ?? Boolean(manual),
         };
         // A failed switch or interrupted write must also veto a native retry.
@@ -58,11 +60,12 @@ export function serverRetry(deps: Dependencies) {
         const applied = await select(sessionID, info, stored, next);
         if (!applied || !choice.target) return;
         event.decision = { retry: true, delay: 0 };
-        return { sessionID, agent, from: format(model), to: next.target, reason };
+        return { sessionID, agent, from: currentRef, to: next.target, reason };
     }
 
     async function retry(event: SessionRetry) {
         if (primary.get(event.model) !== event.sessionID || !temporary(event.error)) return;
+        if (await deps.inactive(event.sessionID)) return;
         // Catalog lookups can overlap saves. Order only the final decision
         // and selection against writes, and release before notifying clients.
         const choices = await inventory();

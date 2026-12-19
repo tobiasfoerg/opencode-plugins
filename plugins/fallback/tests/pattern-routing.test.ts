@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { chainFor, ruleFor } from "../src/lib/chains.ts";
+import { available, chainFor, parseRef, ruleFor, validate } from "../src/lib/chains.ts";
+import { modelIndex } from "../src/lib/catalog-index.ts";
+import { buildDraft } from "../src/lib/configure.ts";
 import { configure, type Dialog } from "../src/lib/editor.ts";
-import { copyBackups, setDisabled } from "../src/lib/setup.ts";
+import { diagnostics, copyBackups, setDisabled } from "../src/lib/setup.ts";
 import { suggestions } from "../src/lib/suggestions.ts";
-import { validate } from "../src/lib/chains.ts";
 import type { Settings } from "../src/lib/types.ts";
 
 const config = validate({
@@ -102,4 +103,45 @@ test("snapshot review saves only selected exact refs, in order, and supports can
     assert(draft);
     assert.equal(settings.config.patterns, undefined);
     assert.deepEqual(draft.input.config.patterns, { "a/*": ["b/a-free", "b/z-free"] });
+});
+
+test("available keeps any-duplicate variants while indexed diagnostics uses the first duplicate", () => {
+    const duplicates = [
+        { providerID: "a", id: "one", variants: ["fast"] },
+        { providerID: "a", id: "one", variants: ["slow"] },
+    ];
+    const index = modelIndex(duplicates);
+    assert.equal(index.get("a/one"), duplicates[0]);
+    assert.equal(available(duplicates, parseRef("a/one#slow")), true);
+    assert.equal(available(duplicates, parseRef("a/one#slow"), index), true);
+    assert.equal(available(duplicates, parseRef("a/one#missing"), index), false);
+    assert.deepEqual(diagnostics(["a/one#slow"], duplicates, index), [
+        "Unsupported variant: a/one#slow",
+        "No usable model in this chain.",
+    ]);
+});
+
+test("configure bounds pattern expansion and preserves duplicate error precedence", () => {
+    const catalog = [
+        ...Array.from({ length: 17 }, (_, i) => ({
+            providerID: "a",
+            id: `m${String(i).padStart(2, "0")}`,
+            variants: [],
+        })),
+        { providerID: "z", id: "main", variants: [] },
+    ];
+    const settings: Settings = {
+        config: validate({ agents: { helper: ["z/main"] } }),
+        revision: "v1",
+        agents: ["helper"],
+        models: catalog,
+    };
+    const draft = (models: string[]) =>
+        buildDraft(settings, { changes: [{ action: "set", scope: "agents", name: "helper", models }] });
+    assert.throws(() => draft(["z/main", "a/*"]), /Choose no more than 16 expanded models/);
+    assert.throws(() => draft(["a/m00", "a/*"]), /Choose each model only once/);
+    assert.deepEqual(draft(["z/main", "a/m0*"]).input.config.agents.helper, [
+        "z/main",
+        ...Array.from({ length: 10 }, (_, i) => `a/m0${i}`),
+    ]);
 });

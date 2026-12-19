@@ -1,7 +1,8 @@
 import { available, parseRef, validate } from "./chains.ts";
-import { applicablePattern, expand, validPattern } from "./patterns.ts";
+import { modelIndex } from "./catalog-index.ts";
+import { applicablePattern, expandBounded, matches, patternsOverlap, validPattern } from "./patterns.ts";
 import { diagnostics, isDisabled, setDisabled } from "./rules.ts";
-import type { Config, Scope, Settings, Save } from "./types.ts";
+import type { Config, ModelEntry, Scope, Settings, Save } from "./types.ts";
 
 type Change = {
     action: "set" | "enable" | "disable" | "delete";
@@ -10,35 +11,89 @@ type Change = {
     models?: string[];
 };
 
+type Expansion =
+    | { kind: "exact"; ref: string; base: string }
+    | { kind: "pattern"; pattern: string; matches?: string[] };
+
 const owns = (object: object, key: PropertyKey) => Object.hasOwn(object, key);
 const MAX_CHANGES = 32;
 
-function exact(value: unknown, settings: Settings): string {
+function exact(value: unknown, settings: Settings, index?: ReadonlyMap<string, ModelEntry>): string {
     const ref = parseRef(value);
-    if (!available(settings.models, ref)) throw new Error(`Unavailable model: ${String(value)}`);
+    if (!available(settings.models, ref, index)) throw new Error(`Unavailable model: ${String(value)}`);
     return String(value);
 }
 
-function modelList(values: unknown, settings: Settings, firstExact: boolean): string[] {
+function baseOf(ref: string): string {
+    return ref.split("#", 1)[0];
+}
+
+function overlaps(a: Expansion, b: Expansion, models: ModelEntry[]): boolean {
+    if (a.kind === "exact") {
+        if (b.kind === "exact") return a.base === b.base;
+        return b.matches ? b.matches.some((ref) => baseOf(ref) === a.base) : matches(b.pattern, a.base);
+    }
+    if (b.kind === "exact") {
+        return a.matches ? a.matches.some((ref) => baseOf(ref) === b.base) : matches(a.pattern, b.base);
+    }
+    if (a.matches && b.matches) {
+        const bases = new Set(a.matches.map(baseOf));
+        return b.matches.some((ref) => bases.has(baseOf(ref)));
+    }
+    if (a.matches) return a.matches.some((ref) => matches(b.pattern, ref));
+    if (b.matches) return b.matches.some((ref) => matches(a.pattern, ref));
+    return patternsOverlap(a.pattern, b.pattern, models);
+}
+
+function hasDuplicate(entries: Expansion[], models: ModelEntry[]): boolean {
+    for (let i = 0; i < entries.length; i++) {
+        for (let j = i + 1; j < entries.length; j++) {
+            if (overlaps(entries[i], entries[j], models)) return true;
+        }
+    }
+    return false;
+}
+
+function modelList(
+    values: unknown,
+    settings: Settings,
+    firstExact: boolean,
+    index: ReadonlyMap<string, ModelEntry>,
+): string[] {
     if (!Array.isArray(values) || values.length < 1 || values.length > 16) {
         throw new Error("Choose between 1 and 16 models.");
     }
-    const result: string[] = [];
-    for (let index = 0; index < values.length; index++) {
-        const value = values[index];
+    const entries: Expansion[] = [];
+    let total = 0;
+    for (let i = 0; i < values.length; i++) {
+        const value = values[i];
         if (typeof value !== "string") throw new Error("Models must be exact refs or valid source patterns.");
-        if (!(index === 0 && firstExact) && value.includes("*") && validPattern(value)) {
-            const matches = expand(value, settings.models);
-            if (!matches.length) throw new Error(`No available models match ${value}.`);
-            result.push(...matches);
+        if (!(i === 0 && firstExact) && value.includes("*") && validPattern(value)) {
+            const expanded = expandBounded(value, settings.models, 16);
+            if (expanded === undefined) {
+                entries.push({ kind: "pattern", pattern: value });
+            } else {
+                if (!expanded.length) throw new Error(`No available models match ${value}.`);
+                total += expanded.length;
+                entries.push({ kind: "pattern", pattern: value, matches: expanded });
+            }
         } else {
-            result.push(exact(value, settings));
+            const ref = exact(value, settings, index);
+            entries.push({ kind: "exact", ref, base: baseOf(ref) });
+            total += 1;
         }
     }
-    if (new Set(result.map((ref) => ref.split("#", 1)[0])).size !== result.length) {
+    if (hasDuplicate(entries, settings.models)) {
         throw new Error("Choose each model only once, even across variants or patterns.");
     }
-    if (result.length > 16) throw new Error("Choose no more than 16 expanded models.");
+    if (total > 16 || entries.some((entry) => entry.kind === "pattern" && entry.matches === undefined)) {
+        throw new Error("Choose no more than 16 expanded models.");
+    }
+    const result: string[] = [];
+    for (const entry of entries) {
+        if (entry.kind === "exact") result.push(entry.ref);
+        else result.push(...entry.matches!);
+    }
     return result;
 }
 
@@ -94,12 +149,13 @@ export function buildDraft(settings: Settings, input: unknown): { input: Save; s
     }
     if (!changes.length && request.cooldownSeconds === undefined) throw new Error("Add a change or set the cooldown.");
 
+    const catalog = modelIndex(settings.models);
     const config: Config = structuredClone(settings.config);
     for (const change of changes) {
         const { action, scope, name } = change;
         const rules = scope === "patterns" ? (config.patterns ??= {}) : config[scope];
         if (action === "set") {
-            rules[name] = modelList(change.models, settings, scope !== "patterns");
+            rules[name] = modelList(change.models, settings, scope !== "patterns", catalog);
         } else {
             if (!owns(rules, name)) throw new Error(`No ${scope} rule exists for ${name}.`);
             if (action === "delete") delete rules[name];
@@ -140,7 +196,7 @@ export function buildDraft(settings: Settings, input: unknown): { input: Save; s
             else if (provider && validated.providers[provider])
                 lines.push(`Override warning: takes precedence over provider ${provider}.`);
         }
-        lines.push(...diagnostics(validated[scope]?.[name] ?? [], settings.models));
+        lines.push(...diagnostics(validated[scope]?.[name] ?? [], settings.models, catalog));
         summary.push(lines.join("\n"));
     }
     return { input: { revision: settings.revision, config: validated }, summary: summary.join("\n\n") };

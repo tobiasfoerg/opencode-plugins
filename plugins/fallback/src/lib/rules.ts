@@ -1,4 +1,5 @@
 import type { Config, ModelEntry, Scope } from "./types.ts";
+import { modelIndex } from "./catalog-index.ts";
 
 export function isDisabled(config: Config, scope: Scope, name: string) {
     return config.disabled?.[scope]?.includes(name) ?? false;
@@ -13,12 +14,16 @@ export function setDisabled(config: Config, scope: Scope, name: string, disabled
     if (!lists.agents.length && !lists.providers.length && !lists.patterns) delete config.disabled;
 }
 
-export function diagnostics(chain: string[], models: ModelEntry[]) {
+export function diagnostics(
+    chain: string[],
+    models: ModelEntry[],
+    index: ReadonlyMap<string, ModelEntry> = modelIndex(models),
+) {
     const warnings: string[] = [];
     let eligible = 0;
     for (const entry of chain) {
-        const [ref, variant] = entry.split("#");
-        const model = models.find((m) => `${m.providerID}/${m.id}` === ref);
+        const [ref, variant] = entry.split("#", 2);
+        const model = index.get(ref);
         if (!model) warnings.push(`Unavailable model: ${ref}`);
         else if (variant && variant !== "default" && !model.variants.includes(variant)) {
             warnings.push(`Unsupported variant: ${entry}`);

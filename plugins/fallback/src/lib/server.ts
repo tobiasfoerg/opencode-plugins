@@ -1,10 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Model, Plugin, Provider } from "@opencode/plugin";
 import type { AgentEditor } from "@opencode/plugin/promise/agent";
 import { available, catalog, chainFor, format, key, object, parseRef, recover, ruleFor, validate } from "./chains.ts";
-import { isStored, ref, routeKey, serverRoutes, type Session } from "./server-routes.ts";
+import { isStored, ref, routeKey, serverRoutes, type Selection, type Session } from "./server-routes.ts";
+import { createServerCatalog, sameCatalog } from "./server-catalog.ts";
 import { serverRetry } from "./server-retry.ts";
 import { diagnostics, isDisabled } from "./rules.ts";
-import { configStore } from "./config.ts";
+import { configGeneration, configStore } from "./config.ts";
 import { fallbackCommand, globalReport } from "./command.ts";
 import { registerTools } from "./tools.ts";
 import rpc from "./rpc.ts";
@@ -12,10 +14,23 @@ import type { ModelEntry, ModelRef, Result, Save, Settings, Status, SwitchNotice
 
 class Unavailable extends Error {}
 
+function hasRules(rules: Record<string, unknown> | undefined) {
+    if (!rules) return false;
+    for (const name in rules) if (Object.hasOwn(rules, name)) return true;
+    return false;
+}
+
+function empty(config: Save["config"]) {
+    return !hasRules(config.agents) && !hasRules(config.providers) && !config.patterns;
+}
+
+type DefaultCache = { value?: ModelRef | null; loaded?: boolean };
+type SelectionSnapshot = { info: Session; selection: Selection };
+
 export default Plugin.define({
     id: rpc.id,
     async setup(ctx) {
-        const { readConfig, saveConfig, withConfig } = configStore(ctx);
+        const { readConfig, saveConfig, withConfig, withReader } = configStore(ctx);
         let config = validate({});
         let revision = "";
         let models: ModelEntry[] = [];
@@ -60,10 +75,27 @@ export default Plugin.define({
             reached,
             switching,
         });
-        const defaultModel = async (agent: string) =>
-            (await ctx.agent.get({ agentID: agent })).data.model || (await ctx.model.default()).data;
+        async function defaultModel(agent: string, cache?: DefaultCache) {
+            if (cache?.loaded) return cache.value;
+            const model = (await ctx.agent.get({ agentID: agent })).data.model || (await ctx.model.default()).data;
+            if (cache) {
+                cache.value = model;
+                cache.loaded = true;
+            }
+            return model;
+        }
         const inventory = async () => catalog((await ctx.model.list()).data);
-        const first = (chain: string[]) => chain.map(parseRef).find((ref) => available(models, ref));
+        const catalogContext = new AsyncLocalStorage<symbol>();
+        const catalogSource = createServerCatalog(
+            () => catalogContext.run(Symbol(), inventory),
+            () => catalogContext.getStore() !== undefined,
+        );
+        const first = (chain: string[]) => {
+            for (const entry of chain) {
+                const model = parseRef(entry);
+                if (available(models, model)) return model;
+            }
+        };
 
         // Transforms are synchronous. Update the captured catalog before replaying
         // them, and never create agents merely because they occur in a config file.
@@ -82,33 +114,111 @@ export default Plugin.define({
             }
         }
 
-        async function reload() {
-            const saved = await readConfig().catch(async (error) => {
-                config = validate({});
-                revision = "";
-                if (registered) await ctx.agent.reload();
-                throw error;
+        let readSequence = 0;
+        let appliedSequence = 0;
+        let appliedGeneration = -1;
+        let applying = Promise.resolve();
+
+        // Lookups overlap; publishing a snapshot includes replaying the agent
+        // transform. A second reader must wait for that replay even on a hit.
+        function publish(sequence: number, generation: number, epoch: number, saved: Save, next: ModelEntry[]) {
+            const work = applying.then(async () => {
+                if (sequence <= appliedSequence || generation !== configGeneration() || epoch !== catalogSource.epoch)
+                    return;
+                const changed = revision !== saved.revision || !sameCatalog(models, next);
+                config = saved.config;
+                models = next;
+                revision = saved.revision;
+                try {
+                    if (!registered) {
+                        await ctx.agent.transform(assign);
+                        registered = true;
+                    } else if (changed) await ctx.agent.reload();
+                } catch (error) {
+                    revision = "";
+                    throw error;
+                }
+                appliedSequence = sequence;
+                appliedGeneration = generation;
             });
-            const next = await inventory();
-            const changed = revision !== saved.revision || JSON.stringify(models) !== JSON.stringify(next);
-            config = saved.config;
-            models = next;
-            revision = saved.revision;
-            if (!registered) {
-                await ctx.agent.transform(assign);
-                registered = true;
-            } else if (changed) await ctx.agent.reload();
+            applying = work.catch(() => {});
+            return work;
         }
 
-        // Serialize config reloads from different windows and prompt admissions.
-        let pending = Promise.resolve();
-        function sync(input?: Save) {
-            const work = pending.then(async () => {
-                if (input) await saveConfig(input);
+        async function reload() {
+            const initialEpoch = catalogSource.epoch;
+            for (;;) {
+                const epoch = catalogSource.epoch;
+                const generation = configGeneration();
+                const sequence = ++readSequence;
+                const stale = () => epoch !== catalogSource.epoch || generation !== configGeneration();
+                let saved: Save;
+                try {
+                    saved = await readConfig();
+                } catch (error) {
+                    if (stale() || sequence <= appliedSequence) continue;
+                    await publish(sequence, generation, epoch, { config: validate({}), revision: "" }, []);
+                    throw error;
+                }
+                if (stale()) continue;
+                // Only reuse a completed lookup if it started after this
+                // request was invalidated locally. A remote save alone cannot
+                // establish that an earlier catalog is still current.
+                let next = epoch !== initialEpoch ? catalogSource.recover() : undefined;
+                if (!next) {
+                    try {
+                        next = await catalogSource.refresh();
+                    } catch (error) {
+                        if (stale()) continue;
+                        throw error;
+                    }
+                }
+                if (stale()) continue;
+                await publish(sequence, generation, epoch, saved, next);
+                if (!stale()) return;
+            }
+        }
+
+        function invalidateCatalog() {
+            catalogSource.invalidate();
+        }
+
+        async function retryCatalog() {
+            let recovering = false;
+            for (;;) {
+                const epoch = catalogSource.epoch;
+                if (recovering) {
+                    const done = catalogSource.recover();
+                    if (done) return done;
+                }
+                try {
+                    const result = await catalogSource.refresh();
+                    if (catalogSource.epoch === epoch) return result;
+                    recovering = true;
+                } catch (error) {
+                    if (catalogSource.epoch !== epoch) {
+                        recovering = true;
+                        continue;
+                    }
+                    throw error;
+                }
+            }
+        }
+
+        // Saves serialize in the config store. Concurrent read-only reloads
+        // share catalog loads while each reads the latest saved settings.
+        async function sync(input?: Save) {
+            if (!input) {
                 await reload();
-            });
-            pending = work.catch(() => {});
-            return work;
+                return;
+            }
+            // Invalidate before waiting for earlier writes so this reload never
+            // joins a pre-save lookup that may itself be waiting on the save.
+            invalidateCatalog();
+            const committed = await saveConfig(input);
+            invalidateCatalog();
+            await reload();
+            return committed;
         }
 
         // The built-in config plugin creates custom agents *after* user plugin
@@ -180,6 +290,7 @@ export default Plugin.define({
                         return ctx.storage.remove(routeKey(id));
                     });
                 } else {
+                    invalidateCatalog();
                     await sync().catch(() => console.warn("fallback: cannot load settings; check the Rune editor."));
                 }
             }
@@ -197,12 +308,12 @@ export default Plugin.define({
 
         async function settings(input?: Save): Promise<Result<Settings>> {
             try {
-                await sync(input);
-                const snapshot = { config, revision, models };
-                const [list, fallback] = await Promise.all([
-                    ctx.agent.list(),
-                    ctx.model.default().catch(() => undefined),
-                ]);
+                const committed = await sync(input);
+                const snapshot = { ...(committed ?? { config, revision }), models };
+                const list = await ctx.agent.list();
+                const fallback = list.data.some((agent) => !agent.model && agent.mode === "primary")
+                    ? await ctx.model.default().catch(() => undefined)
+                    : undefined;
                 // Session pins and models inherited from a parent are temporary.
                 // Never promote them to a server-wide primary during setup.
                 const agentModels = Object.fromEntries(
@@ -222,12 +333,28 @@ export default Plugin.define({
             }
         }
 
-        async function status(sessionID: string): Promise<Status> {
-            await sync();
+        async function captureSnapshot(sessionID: string): Promise<SelectionSnapshot> {
             const info = await session(sessionID);
-            const { route, manual } = await selection(sessionID, info);
+            return { info, selection: await selection(sessionID, info) };
+        }
+
+        async function status(
+            sessionID: string,
+            options: { synced?: boolean; snapshot?: SelectionSnapshot; defaults?: DefaultCache } = {},
+        ): Promise<Status> {
+            if (!options.synced) await sync();
+            let info: Session;
+            let current: Selection;
+            if (options.snapshot) {
+                info = options.snapshot.info;
+                current = options.snapshot.selection;
+            } else {
+                info = await session(sessionID);
+                current = await selection(sessionID, info);
+            }
+            const { route, manual } = current;
             const agent = info.agent;
-            const selected = manual || (route ? parseRef(route.target) : await defaultModel(agent));
+            const selected = manual || (route ? parseRef(route.target) : await defaultModel(agent, options.defaults));
             const source = route?.source ?? route?.preferred ?? (selected ? format(selected) : undefined);
             const rule = ruleFor(config, agent, route?.provider || selected?.providerID, source);
             const chain = rule?.chain ?? [];
@@ -250,8 +377,13 @@ export default Plugin.define({
         function reset(id: string): Promise<Result<Status>> {
             return serialize(id, async () => {
                 try {
-                    await onPrompt(id, true);
-                    return await status(id);
+                    await sync();
+                    const epoch = catalogSource.epoch;
+                    const defaults: DefaultCache = {};
+                    const snapshot = await onPrompt(id, true, { synced: true, capture: true, defaults });
+                    if (catalogSource.epoch !== epoch || appliedGeneration !== configGeneration())
+                        return await status(id);
+                    return await status(id, { synced: true, snapshot, defaults });
                 } catch (error) {
                     return { error: error instanceof Error ? error.message : "Could not reset Fallback." };
                 }
@@ -284,19 +416,39 @@ export default Plugin.define({
         }
         await ctx.tool.transform((editor) => registerTools(editor, { settings, status, approve: command.approve }));
 
-        async function onPrompt(sessionID: string, reset = false) {
-            await sync();
+        async function onPrompt(
+            sessionID: string,
+            reset = false,
+            options: { synced?: boolean; capture?: boolean; defaults?: DefaultCache } = {},
+        ): Promise<SelectionSnapshot | undefined> {
+            if (!options.synced) {
+                if (await inactive(sessionID)) return;
+                await sync();
+            }
+            // Catalog lookups may themselves trigger saves. Only hold the
+            // reader barrier for the final decision and the model switch.
+            for (;;) {
+                const result = await withReader(async () => {
+                    if (appliedGeneration !== configGeneration()) return;
+                    return { snapshot: await admit(sessionID, reset, options) };
+                });
+                if (result) return result.snapshot;
+                await sync();
+            }
+        }
+
+        async function admit(
+            sessionID: string,
+            reset: boolean,
+            options: { capture?: boolean; defaults?: DefaultCache },
+        ) {
             const info = await session(sessionID);
-            const { stored, route, manual: pin } = await selection(sessionID, info);
+            const current = await selection(sessionID, info);
+            const { stored, route, manual: pin } = current;
             const agent = info.agent;
+            const done = (snapshot: SelectionSnapshot) => (options.capture ? snapshot : undefined);
             if (pin) {
-                if (
-                    !stored &&
-                    !Object.keys(config.agents).length &&
-                    !Object.keys(config.providers).length &&
-                    !config.patterns
-                )
-                    return;
+                if (!stored && empty(config)) return done({ info, selection: current });
                 const target = format(pin);
                 await select(sessionID, info, stored, {
                     agent,
@@ -307,16 +459,13 @@ export default Plugin.define({
                     target,
                     failed: {},
                 });
-                return;
+                return options.capture ? await captureSnapshot(sessionID) : undefined;
             }
-            if (
-                !stored &&
-                !Object.hasOwn(config.agents, agent) &&
-                !Object.keys(config.providers).length &&
-                !config.patterns
-            )
-                return;
-            const selected = await defaultModel(agent);
+            if (!stored && !Object.hasOwn(config.agents, agent) && !hasRules(config.providers) && !config.patterns)
+                return done({ info, selection: current });
+            if (!stored && Object.hasOwn(config.agents, agent) && isDisabled(config, "agents", agent))
+                return done({ info, selection: current });
+            const selected = route?.manual ? undefined : await defaultModel(agent, options.defaults);
             const provider = route?.manual ? route.provider : selected?.providerID;
             const source = route?.manual ? route.preferred : selected ? format(selected) : undefined;
             const chain = chainFor(config, agent, provider, source);
@@ -326,7 +475,7 @@ export default Plugin.define({
                 : chain.length
                   ? format(parseRef(chain[0]))
                   : selected && format(selected);
-            if (!stored && !chain.length) return;
+            if (!stored && !chain.length) return done({ info, selection: current });
             if (!provider || !preferred) throw new Unavailable("No default model is available. Select a model first.");
             const now = Date.now();
             const allowed = new Set([preferred, ...chain].map((entry) => key(parseRef(entry))));
@@ -345,7 +494,8 @@ export default Plugin.define({
                 throw new Unavailable("No configured model is available. Use /fallback edit or select a model.");
             }
             if (reset && format(next) !== preferred) throw new Error(`Preferred model unavailable: ${preferred}`);
-            if (!stored && selected && format(next) === format(selected) && format(next) === preferred) return;
+            if (!stored && selected && format(next) === format(selected) && format(next) === preferred)
+                return done({ info, selection: current });
             const target = format(next);
             if (
                 route &&
@@ -357,7 +507,7 @@ export default Plugin.define({
                 Object.keys(failed).length === Object.keys(route.failed).length &&
                 !(reset && route.lastFailure)
             )
-                return;
+                return done({ info, selection: current });
             const applied = await select(sessionID, info, stored, {
                 agent,
                 provider,
@@ -378,6 +528,7 @@ export default Plugin.define({
                     reason: route.failed[key(next)] && target === preferred ? "Cooldown ended" : "Routing updated",
                 });
             }
+            return options.capture ? await captureSnapshot(sessionID) : undefined;
         }
 
         await ctx.session.hook("prompt", async ({ sessionID }) => {
@@ -408,13 +559,10 @@ export default Plugin.define({
             const { route } = await selection(sessionID, { agent, model });
             if (!route || route.target !== format(model) || route.target === route.preferred) return;
             const allowed = await withConfig(async (current) => {
-                const active = await session(sessionID);
                 const chain = chainFor(current, agent, route.provider, route.source ?? route.preferred);
-                return (
-                    active.agent === agent &&
-                    ref(active.model) === route.target &&
-                    chain.some((entry) => format(parseRef(entry)) === route.target)
-                );
+                if (!chain.some((entry) => format(parseRef(entry)) === route.target)) return false;
+                const active = await session(sessionID);
+                return active.agent === agent && ref(active.model) === route.target;
             });
             if (allowed) return;
             const reason = "Fallback selection changed. Retry with the updated settings.";
@@ -422,9 +570,17 @@ export default Plugin.define({
             throw new Unavailable(reason);
         });
 
+        async function inactive(id: string) {
+            // Check storage across projects. A stored pin still needs recovery
+            // or a retry veto after the last rule has been removed.
+            if (!empty(config)) return false;
+            return withConfig(async (current) => empty(current) && (await ctx.storage.get(routeKey(id))) === undefined);
+        }
+
         const { retry } = serverRetry({
+            inactive,
             primary,
-            inventory,
+            inventory: retryCatalog,
             withConfig,
             session,
             selection,

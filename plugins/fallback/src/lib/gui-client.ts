@@ -15,9 +15,9 @@ export function connect(ctx: WindowContext, open: () => void) {
 
     Server.OnEvent<SwitchNotice | BlockedNotice>("rpc.fallback.", { server: "*" }).Connect((event) => {
         const notice = event.data;
+        if (!notice || (event.type !== "rpc.fallback.blocked" && event.type !== "rpc.fallback.switched")) return;
         const session = Sessions.Routed();
         if (
-            !notice ||
             !session ||
             session.id !== notice.sessionID ||
             session.serverId !== event.serverId ||
@@ -25,7 +25,7 @@ export function connect(ctx: WindowContext, open: () => void) {
         )
             return;
         if (event.type === "rpc.fallback.blocked") return Toast.Error(notice.reason);
-        if (event.type !== "rpc.fallback.switched" || !("to" in notice)) return;
+        if (!("to" in notice)) return;
         const recovery = notice.reason === "Cooldown ended";
         Notifications.Notify({
             id: `fallback:${notice.sessionID}:${notice.to}`,

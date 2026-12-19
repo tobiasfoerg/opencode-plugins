@@ -154,8 +154,13 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
 
         async function run() {
             let action = verb.toLowerCase();
-            const status = await actions.status(sessionID);
+            if (args.length && (action !== "edit" || args.length !== 1)) {
+                await show("Use /fallback edit <agent> or /fallback edit <provider/model pattern>.");
+                return;
+            }
+            let status;
             if (!action) {
+                status = await actions.status(sessionID);
                 action = await ask("Fallback", {
                     key: "choice",
                     type: "string",
@@ -170,13 +175,9 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
                         { value: "done", label: "Done" },
                     ],
                 });
-                if (action === "show") return actions.report(sessionID);
                 if (action === "done") return;
             }
-            if (args.length && (action !== "edit" || args.length !== 1)) {
-                await show("Use /fallback edit <agent> or /fallback edit <provider/model pattern>.");
-                return;
-            }
+            if (action === "show") return actions.report(sessionID);
             if (action === "reset") {
                 const result = await actions.reset(sessionID);
                 await show("error" in result ? result.error : `Restored ${result.selected || "the preferred model"}.`);
@@ -186,9 +187,10 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
                 await show("Use /fallback show, /fallback init, /fallback edit or /fallback reset.");
                 return;
             }
+            const sessionStatus = status ?? (await actions.status(sessionID));
             const settings = await actions.settings();
             if ("error" in settings) return show(settings.error);
-            const draft = await configure(dialog, settings, action, status.agent ?? undefined, args[0]);
+            const draft = await configure(dialog, settings, action, sessionStatus.agent ?? undefined, args[0]);
             if (!draft || disposed) return;
             const saved = await actions.settings(draft.input);
             if ("error" in saved) await show(saved.error);

@@ -1,6 +1,7 @@
 import type { Config, ModelEntry } from "./types.ts";
 
 const MAX_PATTERN_LENGTH = 256;
+const STAR = 42;
 
 export function validPattern(pattern: string): boolean {
     if (pattern.length === 0 || pattern.length > MAX_PATTERN_LENGTH || pattern.includes("#")) return false;
@@ -38,10 +39,7 @@ function baseRef(ref: string): string {
     return ref.split("#", 1)[0];
 }
 
-export function matches(pattern: string, ref: string): boolean {
-    if (!validPattern(pattern)) return false;
-    const source = baseRef(ref);
-    const slash = pattern.indexOf("/");
+function matchSource(pattern: string, source: string, slash: number): boolean {
     const separator = source.indexOf("/");
     return (
         separator > 0 &&
@@ -51,25 +49,89 @@ export function matches(pattern: string, ref: string): boolean {
     );
 }
 
-export function bestPattern(patterns: Record<string, string[]>, ref: string): string | undefined {
-    const found = Object.keys(patterns).filter((pattern) => matches(pattern, ref));
-    found.sort((a, b) => {
-        if (a === b) return 0;
-        if (a === "*/*") return 1;
-        if (b === "*/*") return -1;
-        const literalDifference = b.length - b.split("*").length + 1 - (a.length - a.split("*").length + 1);
-        if (literalDifference) return literalDifference;
-        const starDifference = a.split("*").length - b.split("*").length;
-        return starDifference || (a < b ? -1 : 1);
-    });
-    return found[0];
+export function matches(pattern: string, ref: string): boolean {
+    if (!validPattern(pattern)) return false;
+    const source = baseRef(ref);
+    return matchSource(pattern, source, pattern.indexOf("/"));
 }
 
-export function expand(pattern: string, models: ModelEntry[]): string[] {
+function stricter(
+    pattern: string,
+    literal: number,
+    stars: number,
+    best: string,
+    bestLiteral: number,
+    bestStars: number,
+) {
+    if (pattern === "*/*") return false;
+    if (best === "*/*") return true;
+    if (literal !== bestLiteral) return literal > bestLiteral;
+    if (stars !== bestStars) return stars < bestStars;
+    return pattern < best;
+}
+
+export function bestPattern(patterns: Record<string, string[]>, ref: string): string | undefined {
+    const source = baseRef(ref);
+    const separator = source.indexOf("/");
+    if (!(separator > 0 && separator < source.length - 1)) return;
+    let best: string | undefined;
+    let bestLiteral = 0;
+    let bestStars = 0;
+    for (const pattern of Object.keys(patterns)) {
+        if (!validPattern(pattern)) continue;
+        const slash = pattern.indexOf("/");
+        if (!matchSource(pattern, source, slash)) continue;
+        let stars = 0;
+        for (let i = 0; i < pattern.length; i++) if (pattern.charCodeAt(i) === STAR) stars++;
+        const literal = pattern.length - stars;
+        if (best === undefined || stricter(pattern, literal, stars, best, bestLiteral, bestStars)) {
+            best = pattern;
+            bestLiteral = literal;
+            bestStars = stars;
+        }
+    }
+    return best;
+}
+
+const byRef = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+function collect(pattern: string, models: readonly ModelEntry[], limit: number): Set<string> | undefined {
+    const slash = pattern.indexOf("/");
+    const found = new Set<string>();
+    for (const model of models) {
+        const ref = `${model.providerID}/${model.id}`;
+        const source = baseRef(ref);
+        if (!matchSource(pattern, source, slash)) continue;
+        if (found.has(ref)) continue;
+        if (found.size === limit) return;
+        found.add(ref);
+    }
+    return found;
+}
+
+export function expand(pattern: string, models: readonly ModelEntry[]): string[] {
     if (!validPattern(pattern)) return [];
-    return [
-        ...new Set(models.map((model) => `${model.providerID}/${model.id}`).filter((ref) => matches(pattern, ref))),
-    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const found = collect(pattern, models, models.length);
+    return found ? [...found].sort(byRef) : [];
+}
+
+// Stops once a limit is reached so callers can reject oversized expansions
+// without materializing every matching model.
+export function expandBounded(pattern: string, models: readonly ModelEntry[], limit: number): string[] | undefined {
+    if (!validPattern(pattern)) return [];
+    const found = collect(pattern, models, limit);
+    return found ? [...found].sort(byRef) : undefined;
+}
+
+export function patternsOverlap(a: string, b: string, models: readonly ModelEntry[]): boolean {
+    if (!validPattern(a) || !validPattern(b)) return false;
+    const slashA = a.indexOf("/");
+    const slashB = b.indexOf("/");
+    for (const model of models) {
+        const source = baseRef(`${model.providerID}/${model.id}`);
+        if (matchSource(a, source, slashA) && matchSource(b, source, slashB)) return true;
+    }
+    return false;
 }
 
 export function applicablePattern(config: Config, ref: string): string | undefined {
