@@ -1,1 +1,1 @@
-node scripts/commit.ts "$1"
+pnpm exec commitlint --edit "$1"

@@ -19,8 +19,16 @@
     "test:tear": "tear test --runs 200",
     "test:fallback:live": "pnpm --filter opencode-fallback run test:live"
   },
+  "commitlint": {
+    "extends": [
+      "@commitlint/config-conventional"
+    ],
+    "defaultIgnores": false
+  },
   "devDependencies": {
     "@anomaly/tear": "^0.4.0",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
     "@opencode/cli": "2.6.4",
     "@opencode/plugin": "2.6.4",
     "@types/node": "^26.0.0",
