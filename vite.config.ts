@@ -1,6 +1,9 @@
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
+    staged: {
+        "*.{ts,mjs,js,json,md,yml,yaml}": "vp check --deny-warnings",
+    },
     fmt: {
         singleQuote: false,
         tabWidth: 4,

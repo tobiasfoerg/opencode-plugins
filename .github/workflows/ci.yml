@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -23,22 +23,13 @@ jobs:
         run: git merge-base --is-ancestor HEAD origin/main
       - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
-          node-version: "26"
+          node-version-file: .node-version
+          cache: true
+          cache-prune: false
           run-install: false
       - run: vp install --frozen-lockfile
-      - run: vp check --deny-warnings
-      - run: vp test
-      - run: vp run test:tear --seed 19
-      - name: Package and test the extracted plugin
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            bash scripts/package.sh "$GITHUB_REF_NAME"
-          else
-            bash scripts/package.sh
-          fi
-          tar -xzf dist/fallback-*.tar.gz -C "$RUNNER_TEMP"
-          FALLBACK_PLUGIN_DIR="$RUNNER_TEMP/fallback" vp run test:fallback:live
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - run: vp run verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag'
         with:
           name: fallback

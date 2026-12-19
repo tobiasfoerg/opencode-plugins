@@ -271,6 +271,12 @@ OpenCode CLI and Bun for development.
 
 ```sh
 vp install --frozen-lockfile
+vp run verify
+```
+
+`vp run verify` runs the full CI suite, including a live test of the extracted release archive. For individual checks:
+
+```sh
 vp check --deny-warnings
 vp test
 vp run test:tear
@@ -278,6 +284,7 @@ vp run test:fallback:live
 ```
 
 `vp check` checks formatting, lint rules and TypeScript types with tsrs.
+The pre-commit hook checks staged files with `vp staged`. Use `vp hooks status` to check whether the hook is active in your clone.
 Use `vp fmt` to format files, `vp lint` to lint, or `vp run typecheck` for types only.
 The unit tests mock the Rune and terminal interfaces.
 The Tear tests exercise concurrent settings saves,

@@ -1,8 +1,11 @@
 # OpenCode plugins
 
+[![CI](https://github.com/tobiasfoerg/opencode-plugins/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tobiasfoerg/opencode-plugins/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/tobiasfoerg/opencode-plugins)](https://github.com/tobiasfoerg/opencode-plugins/releases/latest)
+
 Plugins for [OpenCode V2](https://opencode.ai/docs/). Each plugin has its own installation guide, changelog and release tags.
 
-Development uses [Vite+](https://viteplus.dev/guide/) and pnpm. Run `vp install`, `vp check` and `vp test` from the repository root. `vp check` verifies formatting, lint rules and types (tsrs). Run `vp fmt` to apply formatting.
+For development, install [Vite+](https://viteplus.dev/guide/) and run `vp install` followed by `vp run verify` from the repository root. This runs the same checks as CI.
 
 | Plugin                        | What it does                                                                                       | Links                                                                                      |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

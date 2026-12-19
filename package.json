@@ -6,6 +6,8 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "prepare": "vp config --no-agent",
+    "verify": "bash scripts/verify.sh",
     "typecheck": "vp check --no-fmt --no-lint",
     "lint": "vp lint --deny-warnings",
     "fmt": "vp fmt",
