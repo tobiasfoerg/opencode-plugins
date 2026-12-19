@@ -52,7 +52,7 @@ these rules. Check the version and commit **before** pushing a tag.
 ## Cut a release
 
 1. Set the same `X.Y.Z` version in `plugins/fallback/package.json` and
-   `plugins/fallback/gui/plugin.toml`. Move `Unreleased` entries in
+   `plugins/fallback/src/plugin.toml`. Move `Unreleased` entries in
    `plugins/fallback/CHANGELOG.md` under a new `## X.Y.Z` heading using
    `- ` bullets. Leave `## Unreleased` above it. Update the [plugin guide](plugins/fallback/README.md) examples and review
    any changes to provider routing, permissions or stored settings.

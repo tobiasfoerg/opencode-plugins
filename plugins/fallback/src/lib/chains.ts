@@ -1,6 +1,6 @@
 import type { Config, Cooldowns, ModelEntry, ModelRef, Rules } from "./types.ts";
-import { isDisabled } from "./gui/rules.ts";
-import { applicablePattern, validPattern } from "./gui/patterns.ts";
+import { isDisabled } from "./rules.ts";
+import { applicablePattern, validPattern } from "./patterns.ts";
 
 // Only exact catalog entries may receive context. Some IDs include a slash.
 export function parseRef(value: unknown): ModelRef {

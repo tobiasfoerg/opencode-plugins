@@ -1,4 +1,4 @@
-import type { Config, ModelEntry } from "../types.ts";
+import type { Config, ModelEntry } from "./types.ts";
 
 const MAX_PATTERN_LENGTH = 256;
 

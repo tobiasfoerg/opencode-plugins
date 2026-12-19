@@ -1,6 +1,6 @@
 import { available, parseRef, validate } from "./chains.ts";
-import { applicablePattern, expand, validPattern } from "./gui/patterns.ts";
-import { diagnostics, isDisabled, setDisabled } from "./gui/rules.ts";
+import { applicablePattern, expand, validPattern } from "./patterns.ts";
+import { diagnostics, isDisabled, setDisabled } from "./rules.ts";
 import type { Config, Scope, Settings, Save } from "./types.ts";
 
 type Change = {

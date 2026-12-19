@@ -1,6 +1,6 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { configStore } from "../plugins/fallback/config.ts";
-import type { Save } from "../plugins/fallback/types.ts";
+import { configStore } from "../plugins/fallback/src/lib/config.ts";
+import type { Save } from "../plugins/fallback/src/lib/types.ts";
 
 type Storage = Parameters<typeof configStore>[0]["storage"];
 type Action = { op: "save" | "stale"; editor: number };

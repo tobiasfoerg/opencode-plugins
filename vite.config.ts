@@ -18,7 +18,7 @@ export default defineConfig({
         overrides: [
             // These validators deliberately reject ASCII control characters in model IDs.
             {
-                files: ["plugins/fallback/chains.ts", "plugins/fallback/gui/patterns.ts"],
+                files: ["plugins/fallback/src/lib/chains.ts", "plugins/fallback/src/lib/patterns.ts"],
                 rules: { "no-control-regex": "off" },
             },
         ],

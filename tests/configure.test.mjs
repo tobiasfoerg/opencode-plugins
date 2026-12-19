@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { buildDraft } from "../plugins/fallback/configure.ts";
-import { validate } from "../plugins/fallback/chains.ts";
-import { fallbackCommand, globalReport } from "../plugins/fallback/command.ts";
-import { registerTools } from "../plugins/fallback/tools.ts";
+import { buildDraft } from "../plugins/fallback/src/lib/configure.ts";
+import { validate } from "../plugins/fallback/src/lib/chains.ts";
+import { fallbackCommand, globalReport } from "../plugins/fallback/src/lib/command.ts";
+import { registerTools } from "../plugins/fallback/src/lib/tools.ts";
 
 const models = [
     { providerID: "a", id: "one", variants: ["fast"] },

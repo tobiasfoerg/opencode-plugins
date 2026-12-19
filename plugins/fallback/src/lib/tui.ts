@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui";
 import rpc from "./rpc.ts";
 import { configure } from "./editor.ts";
-import { statusLines } from "./gui/setup.ts";
+import { statusLines } from "./setup.ts";
 import type { BlockedNotice, Methods, Result, SwitchNotice } from "./types.ts";
 
 export default Plugin.define({

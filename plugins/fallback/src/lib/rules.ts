@@ -1,4 +1,4 @@
-import type { Config, ModelEntry, Scope } from "../types.ts";
+import type { Config, ModelEntry, Scope } from "./types.ts";
 
 export function isDisabled(config: Config, scope: Scope, name: string) {
     return config.disabled?.[scope]?.includes(name) ?? false;

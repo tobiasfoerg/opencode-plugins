@@ -1,4 +1,4 @@
-import type { Settings } from "../types.ts";
+import type { Settings } from "./types.ts";
 import { applicablePattern } from "./patterns.ts";
 
 const maintenance = new Set(["compaction", "summary", "title"]);

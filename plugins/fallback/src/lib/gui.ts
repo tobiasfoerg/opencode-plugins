@@ -1,6 +1,6 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
-import type { BlockedNotice, Methods, Result, Rules, Settings, SwitchNotice } from "../types";
+import type { BlockedNotice, Methods, Result, Rules, Settings, SwitchNotice } from "./types";
 import {
     applicablePattern,
     copyBackups,

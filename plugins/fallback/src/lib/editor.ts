@@ -14,7 +14,7 @@ import {
     targets,
     validPattern,
     type Guide,
-} from "./gui/setup.ts";
+} from "./setup.ts";
 import type { ModelEntry, Save, Settings } from "./types.ts";
 
 export type Dialog = {

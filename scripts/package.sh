@@ -9,15 +9,17 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ${1-$tag} != "$tag" ]]; then
     echo "Expected release tag $tag, got ${1-<none>}" >&2
     exit 1
 fi
-if ! grep -Fxq "version = \"$version\"" plugins/fallback/gui/plugin.toml; then
+if ! grep -Fxq "version = \"$version\"" plugins/fallback/src/plugin.toml; then
     echo "GUI version must match $version" >&2
     exit 1
 fi
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/fallback/gui" dist
-cp plugins/fallback/{README.md,LICENSE,CHANGELOG.md,package.json,*.ts} "$stage/fallback/"
+mkdir -p "$stage/fallback/src/lib" dist
+cp plugins/fallback/{README.md,LICENSE,CHANGELOG.md,package.json} "$stage/fallback/"
+cp plugins/fallback/src/{plugin.toml,*.ts} "$stage/fallback/src/"
+cp plugins/fallback/src/lib/*.ts "$stage/fallback/src/lib/"
 awk -v heading="## $version" '
     /^## / { if (active) exit; active = ($0 == heading); next }
     active { print }
@@ -27,7 +29,6 @@ if ! grep -q '^- ' "$stage/notes.md"; then
     exit 1
 fi
 cp "$stage/notes.md" "dist/$tag.md"
-cp plugins/fallback/gui/{plugin.toml,*.ts} "$stage/fallback/gui/"
 archive="$tag.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C "$stage" fallback
 cd dist

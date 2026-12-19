@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Plugin } from "@opencode/plugin";
 import { configure, type Dialog } from "./editor.ts";
-import { isDisabled, statusLines } from "./gui/setup.ts";
+import { isDisabled, statusLines } from "./setup.ts";
 import type { Config, Result, Save, Settings, Status } from "./types.ts";
 
 type Forms = Plugin.Context["session"]["form"];

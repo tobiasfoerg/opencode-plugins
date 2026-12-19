@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { format } from "../plugins/fallback/chains.ts";
+import { format } from "../plugins/fallback/src/lib/chains.ts";
 import { openServer, paths } from "./plugin-host.ts";
 
 const [primary, free, original] = paths.general;

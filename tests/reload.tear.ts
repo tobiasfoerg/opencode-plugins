@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { format, parseRef } from "../plugins/fallback/chains.ts";
+import { format, parseRef } from "../plugins/fallback/src/lib/chains.ts";
 import { base, openServer, paths } from "./plugin-host.ts";
 import { pending, type Pending } from "./pending-retry.ts";
 

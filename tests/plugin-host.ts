@@ -1,6 +1,6 @@
-import plugin from "../plugins/fallback/server.ts";
-import { parseRef } from "../plugins/fallback/chains.ts";
-import type { ModelRef, Result, Save, Settings, Status } from "../plugins/fallback/types.ts";
+import plugin from "../plugins/fallback/src/server.ts";
+import { parseRef } from "../plugins/fallback/src/lib/chains.ts";
+import type { ModelRef, Result, Save, Settings, Status } from "../plugins/fallback/src/lib/types.ts";
 
 const go = "opencode-go/deepseek-v4.1-flash";
 const free = "opencode/deepseek-v4.1-flash-free";

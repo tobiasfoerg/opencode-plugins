@@ -15,7 +15,7 @@ import {
     temporary,
     validate,
 } from "./chains.ts";
-import { diagnostics, isDisabled } from "./gui/rules.ts";
+import { diagnostics, isDisabled } from "./rules.ts";
 import { configStore } from "./config.ts";
 import { fallbackCommand, globalReport } from "./command.ts";
 import { registerTools } from "./tools.ts";

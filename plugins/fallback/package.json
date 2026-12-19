@@ -1,4 +1,5 @@
 {
+  "$schema": "https://json.schemastore.org/package.json",
   "name": "opencode-fallback",
   "version": "0.1.0",
   "private": true,
@@ -6,9 +7,9 @@
   "description": "Per-agent and provider fallback chains with automatic recovery for OpenCode V2.",
   "type": "module",
   "exports": {
-    ".": "./server.ts",
-    "./tui": "./tui.ts",
-    "./gui-experimental": "./gui/plugin.toml",
-    "./rpc": "./rpc.ts"
+    ".": "./src/server.ts",
+    "./tui": "./src/tui.ts",
+    "./gui-experimental": "./src/plugin.toml",
+    "./rpc": "./src/rpc.ts"
   }
 }

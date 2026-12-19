@@ -1,4 +1,4 @@
-import type { Rules, Scope, Settings, Status } from "../types.ts";
+import type { Rules, Scope, Settings, Status } from "./types.ts";
 import { diagnostics, isDisabled } from "./rules.ts";
 import { isFree, suggestions, validRef, visibleAgents } from "./suggestions.ts";
 import { applicablePattern, expand, validPattern } from "./patterns.ts";

@@ -1,6 +1,6 @@
 import type { ToolEditor } from "@opencode/plugin/promise/tool";
 import { buildDraft } from "./configure.ts";
-import { suggestions } from "./gui/suggestions.ts";
+import { suggestions } from "./suggestions.ts";
 import type { Result, Save, Settings, Status } from "./types.ts";
 
 type Actions = {
