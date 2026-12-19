@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Speed up suggestion generation, model matching and editor updates on large catalogs.
+- Share concurrent model lookups, skip unused catalogs when no rules or pins exist, and keep prompts and settings reads ordered across projects.
+- Return the revision and rules committed by each save even if another editor saves immediately afterward.
+- Filter and page agent or model lists with `fallback_settings`, skip suggestions, and request compact save responses.
+- Reject a settings save that waits five seconds for an earlier operation, without applying it later.
+
 ## 0.1.0
 
 ### Added

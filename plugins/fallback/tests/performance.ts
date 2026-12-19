@@ -3,7 +3,8 @@ import { suggestions } from "../src/lib/suggestions.ts";
 import { makeSettings, profiles } from "./benchmark-fixture.ts";
 import { openServer, unwrap } from "./plugin-host.ts";
 
-// Keep timing out of CI. The same fixtures run against a baseline checkout.
+// pnpm --filter opencode-fallback run benchmark --json
+// Copy this file and benchmark-fixture.ts to the baseline checkout for comparison.
 function summarize(samples: number[]) {
     const sorted = samples.sort((a, b) => a - b);
     const ms = (value: number) => Number(value.toFixed(4));

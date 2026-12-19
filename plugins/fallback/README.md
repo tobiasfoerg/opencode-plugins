@@ -154,6 +154,19 @@ applies the whole batch across projects on that server. Cancelling or
 dismissing the form leaves settings unchanged. If another client saved in
 the meantime, the proposal is rejected. Ask for a new preview.
 
+For large catalogs, `fallback_settings` accepts a `catalog` object. For example,
+`{"catalog":{"kind":"models","query":"openai/","limit":20},"includeSuggestions":false}`
+filters model references case-insensitively and skips suggestion generation.
+Choose `agents` to filter agent IDs instead. Set `limit` to 1–100 to page
+the selected list. When `catalog.hasMore` is true, pass `catalog.nextOffset` as
+the next request’s `catalog.offset` with the same filter. Without arguments
+the tool returns the full settings and suggestions.
+
+With `compact: true`, `fallback_configure` returns the saved revision, affected
+rule names and any requested cooldown instead of repeating all saved rules.
+The same confirmation applies. If a model switch holds up a save for five
+seconds, Fallback rejects the save. Retry after the switch finishes.
+
 `set` creates or replaces the full ordered list for a rule. Agent and provider
 lists start with an exact primary. Model patterns contain backups only.
 Destination globs expand before review. `enable`, `disable` and `delete` act
@@ -281,12 +294,22 @@ vp check --deny-warnings
 vp test plugins/fallback
 vp run test:tear
 vp run test:fallback:live
+pnpm --filter opencode-fallback run benchmark
 ```
 
 `vp check` checks formatting, lint rules and TypeScript types with tsrs.
 The pre-commit hook checks staged files with `vp staged`. Use `vp hooks status` to check whether the hook is active in your clone.
 Use `vp fmt` to format files, `vp lint` to lint, or `vp run typecheck` for types only.
 The unit tests mock the Rune and terminal interfaces.
+The optional benchmark measures suggestion generation on synthetic catalogs,
+isolated settings reads and saves, and eight concurrent prompts with a simulated
+10 ms catalog delay. Timing results are informational. Use `--json` for comparisons.
+
+The generated properties check benchmark inputs, duplicate catalog entries,
+editor copy eligibility and tool pagination. `tests/refresh.tear.ts` overlaps
+prompts, status calls, reads and saves. `tests/readers.tear.ts` checks that
+saves wait for active readers and later readers see the committed settings.
+
 The Tear tests exercise concurrent settings saves,
 retry order and cooldown recovery. `tests/server.tear.ts` runs the server
 plugin in memory with a virtual clock. Two sessions switch agents, encounter
