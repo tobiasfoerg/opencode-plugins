@@ -2,7 +2,7 @@ name: Release Fallback
 
 on:
   push:
-    tags: ['fallback-v*']
+    tags: ["fallback-v*"]
 
 permissions:
   contents: read

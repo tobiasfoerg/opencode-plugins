@@ -19,7 +19,7 @@ const server = host<Pending, Action, (string | null)[], null>({
         if (op === "lateEvent") {
             // The session has accepted the pin. Deliver its notification
             // during the next prompt's catalog lookup, before its route read.
-            app.before.confirmation = publish => {
+            app.before.confirmation = (publish) => {
                 delete app.before.confirmation;
                 app.before.list = publish;
             };
@@ -40,9 +40,13 @@ export default test<Action, undefined, { server: typeof server }>({
     id: "fallback-reselection",
     hosts: { server },
     maxSteps: 1,
-    choices: () => (["normal", "lateEvent", "secondFailure"] as const).flatMap(op =>
-        [paths.general[1], paths.explore[1]].map(pin => choice<Action>({ op, pin }))),
-    act: (w, action) => { w.hosts.server.send(action); },
+    choices: () =>
+        (["normal", "lateEvent", "secondFailure"] as const).flatMap((op) =>
+            [paths.general[1], paths.explore[1]].map((pin) => choice<Action>({ op, pin })),
+        ),
+    act: (w, action) => {
+        w.hosts.server.send(action);
+    },
     reply(_, { action }, result) {
         expect(result, "manual-pin-on-both-prompts").toEqual([action.pin, action.pin]);
     },

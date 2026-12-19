@@ -13,7 +13,8 @@ export function parseRef(value: unknown): ModelRef {
 
 export const key = (model: ModelRef) => `${model.providerID}/${model.id}`;
 // OpenCode materializes an omitted variant as "default" on session reads.
-export const format = (model: ModelRef) => key(model) + (model.variant && model.variant !== "default" ? "#" + model.variant : "");
+export const format = (model: ModelRef) =>
+    key(model) + (model.variant && model.variant !== "default" ? "#" + model.variant : "");
 
 export function object(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -23,8 +24,12 @@ function rules(input: unknown, patterns = false): Rules {
     if (!object(input) || Object.keys(input).length > 256) throw new Error("Expected up to 256 named chains.");
     for (const [name, chain] of Object.entries(input)) {
         if (patterns) {
-            if (!validPattern(name)) throw new Error("Use a source pattern like openai/* or */*free, without a variant.");
-        } else if (!/^[^\s*#/\x00-\x1f\x7f]{1,160}$/u.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) {
+            if (!validPattern(name))
+                throw new Error("Use a source pattern like openai/* or */*free, without a variant.");
+        } else if (
+            !/^[^\s*#/\x00-\x1f\x7f]{1,160}$/u.test(name) ||
+            ["__proto__", "prototype", "constructor"].includes(name)
+        ) {
             throw new Error("Use a named agent or provider ID.");
         }
         if (!Array.isArray(chain) || !chain.length || chain.length > 16) {
@@ -38,24 +43,39 @@ function rules(input: unknown, patterns = false): Rules {
 }
 
 export function validate(input: unknown): Config {
-    if (!object(input) || Object.keys(input).some((k) => !["agents", "providers", "patterns", "cooldownSeconds", "disabled"].includes(k))) {
+    if (
+        !object(input) ||
+        Object.keys(input).some((k) => !["agents", "providers", "patterns", "cooldownSeconds", "disabled"].includes(k))
+    ) {
         throw new Error("Expected agents, providers, patterns, cooldownSeconds and optional disabled rules.");
     }
     const { agents = {}, providers = {}, cooldownSeconds = 600 } = input;
-    if (typeof cooldownSeconds !== "number" || !Number.isInteger(cooldownSeconds) || cooldownSeconds < 1 || cooldownSeconds > 86400) {
+    if (
+        typeof cooldownSeconds !== "number" ||
+        !Number.isInteger(cooldownSeconds) ||
+        cooldownSeconds < 1 ||
+        cooldownSeconds > 86400
+    ) {
         throw new Error("Cooldown must be a whole number between 1 and 86400 seconds.");
     }
     const config: Config = { agents: rules(agents), providers: rules(providers), cooldownSeconds };
     const patterns = rules(input.patterns === undefined ? {} : input.patterns, true);
     if (Object.keys(patterns).length) config.patterns = patterns;
     if (input.disabled === undefined) return config;
-    if (!object(input.disabled) || Object.keys(input.disabled).some((k) => !["agents", "providers", "patterns"].includes(k))) {
+    if (
+        !object(input.disabled) ||
+        Object.keys(input.disabled).some((k) => !["agents", "providers", "patterns"].includes(k))
+    ) {
         throw new Error("Expected disabled agent, provider and pattern lists.");
     }
     const disabled: NonNullable<Config["disabled"]> = { agents: [], providers: [] };
     for (const scope of ["agents", "providers", "patterns"] as const) {
         const names = input.disabled[scope] === undefined ? [] : input.disabled[scope];
-        if (!Array.isArray(names) || names.length > 256 || names.some((n) => typeof n !== "string" || !Object.hasOwn(config[scope] ?? {}, n))) {
+        if (
+            !Array.isArray(names) ||
+            names.length > 256 ||
+            names.some((n) => typeof n !== "string" || !Object.hasOwn(config[scope] ?? {}, n))
+        ) {
             throw new Error(`Disable only existing rules in ${scope}.`);
         }
         if (names.length) disabled[scope] = [...new Set<string>(names)];
@@ -71,16 +91,22 @@ type CatalogItem = ModelRef & {
 };
 
 export function catalog(models: readonly CatalogItem[]): ModelEntry[] {
-    return models.filter((m) => m.enabled !== false && (!m.type || m.type === "chat")).map((m) => ({
-        providerID: m.providerID,
-        id: m.id,
-        variants: (m.variants || []).map((v) => typeof v === "string" ? v : v.id),
-    }));
+    return models
+        .filter((m) => m.enabled !== false && (!m.type || m.type === "chat"))
+        .map((m) => ({
+            providerID: m.providerID,
+            id: m.id,
+            variants: (m.variants || []).map((v) => (typeof v === "string" ? v : v.id)),
+        }));
 }
 
 export function available(models: ModelEntry[], ref: ModelRef) {
-    return models.some((m) => m.providerID === ref.providerID && m.id === ref.id &&
-        (!ref.variant || ref.variant === "default" || m.variants.includes(ref.variant)));
+    return models.some(
+        (m) =>
+            m.providerID === ref.providerID &&
+            m.id === ref.id &&
+            (!ref.variant || ref.variant === "default" || m.variants.includes(ref.variant)),
+    );
 }
 
 export function ruleFor(config: Config, agent?: string, provider?: string, source?: string) {
@@ -92,11 +118,19 @@ export function ruleFor(config: Config, agent?: string, provider?: string, sourc
         if (pattern) {
             const primary = source.split("#")[0];
             const backups = config.patterns[pattern].filter((ref) => ref.split("#")[0] !== primary);
-            return { id: `pattern:${pattern}`, disabled: isDisabled(config, "patterns", pattern), chain: [source, ...backups] };
+            return {
+                id: `pattern:${pattern}`,
+                disabled: isDisabled(config, "patterns", pattern),
+                chain: [source, ...backups],
+            };
         }
     }
     if (provider && Object.hasOwn(config.providers, provider)) {
-        return { id: `provider:${provider}`, disabled: isDisabled(config, "providers", provider), chain: config.providers[provider] };
+        return {
+            id: `provider:${provider}`,
+            disabled: isDisabled(config, "providers", provider),
+            chain: config.providers[provider],
+        };
     }
 }
 
@@ -110,13 +144,30 @@ type Failure = { status?: number; type?: string; message?: string; retryAfterMs?
 export function temporary(error: Failure) {
     const { status = 0, type = "", message = "" } = error;
     const text = `${type} ${message}`;
-    if (status === 401 || status === 403 || /provider\.auth|authenticat|unauthori[sz]ed|invalid[-_ ]?(?:api[-_ ]?)?key|sign[-_ ]?in|content[-_ ]?filter|safety|context[-_ ]?(?:length|overflow)|abort|cancel/i.test(text)) {
+    if (
+        status === 401 ||
+        status === 403 ||
+        /provider\.auth|authenticat|unauthori[sz]ed|invalid[-_ ]?(?:api[-_ ]?)?key|sign[-_ ]?in|content[-_ ]?filter|safety|context[-_ ]?(?:length|overflow)|abort|cancel/i.test(
+            text,
+        )
+    ) {
         return false;
     }
-    if (["provider.quota", "provider.rate-limit", "provider.internal", "provider.budget-limit", "provider.model-budget-limit"].includes(type)) return true;
+    if (
+        [
+            "provider.quota",
+            "provider.rate-limit",
+            "provider.internal",
+            "provider.budget-limit",
+            "provider.model-budget-limit",
+        ].includes(type)
+    )
+        return true;
     if (status === 402 || status === 429 || (status >= 500 && status < 600)) return true;
     if (status >= 400 && status < 500) return false;
-    return /rate[-_ ]?limit|too many requests|quota|usage[-_ ]?limit|billing[-_ ]?(?:limit|cap)|insufficient[-_ ]?(?:credits?|balance)|credit balance|overload|capacity|service unavailable|server[-_ ]?error|bad gateway|gateway timeout/i.test(text);
+    return /rate[-_ ]?limit|too many requests|quota|usage[-_ ]?limit|billing[-_ ]?(?:limit|cap)|insufficient[-_ ]?(?:credits?|balance)|credit balance|overload|capacity|service unavailable|server[-_ ]?error|bad gateway|gateway timeout/i.test(
+        text,
+    );
 }
 
 // Console budget errors can include an absolute reset in either the top-level
@@ -128,7 +179,8 @@ function limits(error: Failure, now: number) {
     if (body && body.length <= 65536 && body.includes("BudgetLimitError")) {
         try {
             const data = JSON.parse(body);
-            const detail = Array.isArray(data?.error?.details) &&
+            const detail =
+                Array.isArray(data?.error?.details) &&
                 data.error.details.find((item: unknown) => object(item) && item.reason === "BudgetLimitError");
             const metadata = detail?.metadata ?? data?.metadata;
             if (detail || data?.error?.type === "BudgetLimitError") {
@@ -136,15 +188,24 @@ function limits(error: Failure, now: number) {
                 const reset = typeof metadata?.resetsAt === "string" ? Date.parse(metadata.resetsAt) : NaN;
                 if (Number.isFinite(reset)) delay = Math.max(delay, reset - now);
             }
-        } catch { /* Keep the structured retry delay for malformed responses. */ }
+        } catch {
+            /* Keep the structured retry delay for malformed responses. */
+        }
     }
     return { workspace, delay };
 }
 
 // Keep the original chain through a cross-provider retry. A manual selection
 // can be outside that chain; it can only be restored on a new prompt.
-export function fallback(chain: string[], models: ModelEntry[], current: ModelRef,
-    previous: { failed: Cooldowns } | undefined, now: number, seconds: number, error: Failure = {}) {
+export function fallback(
+    chain: string[],
+    models: ModelEntry[],
+    current: ModelRef,
+    previous: { failed: Cooldowns } | undefined,
+    now: number,
+    seconds: number,
+    error: Failure = {},
+) {
     // Keep attempts even if a short cooldown expires mid-turn. Prune on the next prompt.
     const { workspace, delay } = limits(error, now);
     const until = now + Math.max(seconds * 1000, Math.min(delay, 86400000));
@@ -159,7 +220,12 @@ export function fallback(chain: string[], models: ModelEntry[], current: ModelRe
     return { target: target && format(target), failed, workspace };
 }
 
-export function recover(chain: string[], models: ModelEntry[], route: { preferred: string; failed: Cooldowns }, now: number) {
+export function recover(
+    chain: string[],
+    models: ModelEntry[],
+    route: { preferred: string; failed: Cooldowns },
+    now: number,
+) {
     const ordered = [route.preferred, ...chain];
     return ordered.map(parseRef).find((ref) => !(route.failed[key(ref)] > now) && available(models, ref));
 }

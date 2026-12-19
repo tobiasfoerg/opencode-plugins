@@ -1,0 +1,9 @@
+packages:
+  - plugins/*
+
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
+
+allowBuilds:
+  "@opencode/cli": true
+  bun: true

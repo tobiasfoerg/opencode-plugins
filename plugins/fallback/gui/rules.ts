@@ -6,7 +6,7 @@ export function isDisabled(config: Config, scope: Scope, name: string) {
 
 export function setDisabled(config: Config, scope: Scope, name: string, disabled: boolean) {
     if (isDisabled(config, scope, name) === disabled) return;
-    const lists: NonNullable<Config["disabled"]> = config.disabled ??= { agents: [], providers: [] };
+    const lists: NonNullable<Config["disabled"]> = (config.disabled ??= { agents: [], providers: [] });
     const names = lists[scope] ?? [];
     lists[scope] = disabled ? [...names, name] : names.filter((id) => id !== name);
     if (!lists.patterns?.length) delete lists.patterns;
@@ -26,7 +26,8 @@ export function diagnostics(chain: string[], models: ModelEntry[]) {
             warnings.push(`Beyond the first 11 attempts: ${entry}`);
         }
     }
-    if (eligible > 10) warnings.push("OpenCode allows 10 retries. A manual selection outside the chain uses the first attempt.");
+    if (eligible > 10)
+        warnings.push("OpenCode allows 10 retries. A manual selection outside the chain uses the first attempt.");
     if (chain.length && !eligible) warnings.push("No usable model in this chain.");
     return warnings;
 }

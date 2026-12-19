@@ -43,9 +43,12 @@ export function matches(pattern: string, ref: string): boolean {
     const source = baseRef(ref);
     const slash = pattern.indexOf("/");
     const separator = source.indexOf("/");
-    return separator > 0 && separator < source.length - 1 &&
+    return (
+        separator > 0 &&
+        separator < source.length - 1 &&
         glob(pattern.slice(0, slash), source.slice(0, separator)) &&
-        glob(pattern.slice(slash + 1), source.slice(separator + 1));
+        glob(pattern.slice(slash + 1), source.slice(separator + 1))
+    );
 }
 
 export function bestPattern(patterns: Record<string, string[]>, ref: string): string | undefined {
@@ -54,7 +57,7 @@ export function bestPattern(patterns: Record<string, string[]>, ref: string): st
         if (a === b) return 0;
         if (a === "*/*") return 1;
         if (b === "*/*") return -1;
-        const literalDifference = (b.length - b.split("*").length + 1) - (a.length - a.split("*").length + 1);
+        const literalDifference = b.length - b.split("*").length + 1 - (a.length - a.split("*").length + 1);
         if (literalDifference) return literalDifference;
         const starDifference = a.split("*").length - b.split("*").length;
         return starDifference || (a < b ? -1 : 1);
@@ -64,8 +67,9 @@ export function bestPattern(patterns: Record<string, string[]>, ref: string): st
 
 export function expand(pattern: string, models: ModelEntry[]): string[] {
     if (!validPattern(pattern)) return [];
-    return [...new Set(models.map((model) => `${model.providerID}/${model.id}`)
-        .filter((ref) => matches(pattern, ref)))].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    return [
+        ...new Set(models.map((model) => `${model.providerID}/${model.id}`).filter((ref) => matches(pattern, ref))),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 export function applicablePattern(config: Config, ref: string): string | undefined {

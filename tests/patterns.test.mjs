@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vite-plus/test";
 import { applicablePattern, bestPattern, expand, matches, validPattern } from "../plugins/fallback/gui/patterns.ts";
 
 const models = [
@@ -32,7 +32,12 @@ test("expands only available models into sorted unique base refs", () => {
 });
 
 test("provider defaults override the global catch-all when applicable", () => {
-    const config = { agents: {}, providers: { c: ["a/one"] }, cooldownSeconds: 600, patterns: { "*/*": [], "a/*": [] } };
+    const config = {
+        agents: {},
+        providers: { c: ["a/one"] },
+        cooldownSeconds: 600,
+        patterns: { "*/*": [], "a/*": [] },
+    };
     assert.equal(applicablePattern(config, "a/one#fast"), "a/*");
     assert.equal(applicablePattern(config, "b/one"), "*/*");
     assert.equal(applicablePattern(config, "c/one"), undefined);

@@ -9,10 +9,18 @@ type State = { round: number; fresh: boolean; winners: number; expected: number 
 async function open() {
     const data = new Map<string, Parameters<Storage["set"]>[1]>();
     const storage: Storage = {
-        async get(key) { return data.get(key); },
-        async set(key, value) { data.set(key, value); },
-        async remove(key) { data.delete(key); },
-        async scan() { throw new Error("Unexpected scan"); },
+        async get(key) {
+            return data.get(key);
+        },
+        async set(key, value) {
+            data.set(key, value);
+        },
+        async remove(key) {
+            data.delete(key);
+        },
+        async scan() {
+            throw new Error("Unexpected scan");
+        },
     };
     const editors = [0, 1].map(() => configStore({ storage, options: {} }));
     return { editors, initial: await editors[0].readConfig(), next: 1 };
@@ -42,7 +50,7 @@ export default test<Action, State, { settings: typeof settings }>({
     hosts: { settings },
     state: () => ({ round: -1, fresh: false, winners: 0, expected: 600 }),
     choices(w) {
-        const actions = [0, 1].map(editor => choice<Action>({ op: "save", editor }));
+        const actions = [0, 1].map((editor) => choice<Action>({ op: "save", editor }));
         if (w.snapshots.settings.config.cooldownSeconds !== 600) {
             actions.push(choice<Action>({ op: "stale", editor: 1 }));
         }
@@ -66,7 +74,6 @@ export default test<Action, State, { settings: typeof settings }>({
     },
     check(w) {
         expect(w.state.winners, "one-winner-per-revision").toEqual(w.state.fresh ? 1 : 0);
-        expect(w.snapshots.settings.config.cooldownSeconds, "winner-persisted")
-            .toEqual(w.state.expected);
+        expect(w.snapshots.settings.config.cooldownSeconds, "winner-persisted").toEqual(w.state.expected);
     },
 });

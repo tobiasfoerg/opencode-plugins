@@ -21,15 +21,14 @@ jobs:
       - name: Require a release commit from main
         if: github.ref_type == 'tag'
         run: git merge-base --is-ancestor HEAD origin/main
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
-          node-version: '26'
-          package-manager-cache: false
-      - run: npm ci
-      - run: npm install --global bun@1.5.0 @opencode/cli@2.6.4
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run test:tear -- --seed 19
+          node-version: "26"
+          run-install: false
+      - run: vp install --frozen-lockfile
+      - run: vp check --deny-warnings
+      - run: vp test
+      - run: vp run test:tear --seed 19
       - name: Package and test the extracted plugin
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -38,7 +37,7 @@ jobs:
             bash scripts/package.sh
           fi
           tar -xzf dist/fallback-*.tar.gz -C "$RUNNER_TEMP"
-          FALLBACK_PLUGIN_DIR="$RUNNER_TEMP/fallback" npm run test:fallback:live
+          FALLBACK_PLUGIN_DIR="$RUNNER_TEMP/fallback" vp run test:fallback:live
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.ref_type == 'tag'
         with:

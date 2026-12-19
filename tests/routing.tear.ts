@@ -4,9 +4,12 @@ import type { Cooldowns } from "../plugins/fallback/types.ts";
 
 const primary = "a/main#high";
 const approved = [primary, "b/fast#low", "c/last"];
-const models = catalog(["d/unapproved", "a/main", "b/fast", "c/last"].map(id => ({
-    ...parseRef(id), variants: ["high", "low"],
-})));
+const models = catalog(
+    ["d/unapproved", "a/main", "b/fast", "c/last"].map((id) => ({
+        ...parseRef(id),
+        variants: ["high", "low"],
+    })),
+);
 const config = validate({
     cooldownSeconds: 1,
     patterns: {
@@ -34,7 +37,7 @@ const routing = host<Route, Action, null, { current: string | null }>({
         }
         return null;
     },
-    observe: route => ({ current: route.current }),
+    observe: (route) => ({ current: route.current }),
 });
 
 export default test<Action, { failures: number }, { routing: typeof routing }>({
@@ -55,7 +58,8 @@ export default test<Action, { failures: number }, { routing: typeof routing }>({
     },
     check(w) {
         const expected = approved[w.state.failures] ?? null;
-        expect(w.snapshots.routing.current, w.state.failures ? "approved-retry-order" : "original-variant")
-            .toEqual(expected);
+        expect(w.snapshots.routing.current, w.state.failures ? "approved-retry-order" : "original-variant").toEqual(
+            expected,
+        );
     },
 });

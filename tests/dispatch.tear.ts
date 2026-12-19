@@ -29,10 +29,18 @@ export default test<Action, undefined, { server: typeof server }>({
     id: "fallback-dispatch",
     hosts: { server },
     maxSteps: 1,
-    choices: () => (["remove", "disable"] as const).flatMap(op =>
-        (["lookup", "scheduled"] as const).map(timing => choice<Action>({ op, timing }))),
-    act: (w, action) => { w.hosts.server.send(action); },
+    choices: () =>
+        (["remove", "disable"] as const).flatMap((op) =>
+            (["lookup", "scheduled"] as const).map((timing) => choice<Action>({ op, timing })),
+        ),
+    act: (w, action) => {
+        w.hosts.server.send(action);
+    },
     reply(_, __, next) {
-        assert(next !== paths.general[2], "no-revoked-model-at-request", `Request still selected ${next}`);
+        assert(
+            next !== paths.general[2],
+            "no-revoked-model-at-request",
+            `Request still selected ${JSON.stringify(next)}`,
+        );
     },
 });

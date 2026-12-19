@@ -31,7 +31,7 @@ Keep existing plugins and configure Fallback only once.
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["github:tobiasfoerg/opencode-plugins#fallback-v0.1.0::path:plugins/fallback"]
+  "plugins": ["github:tobiasfoerg/opencode-plugins#fallback-v0.1.0::path:plugins/fallback"],
 }
 ```
 
@@ -143,11 +143,11 @@ For example: “Keep each OpenAI model as the primary. Use the models matching
 
 The plugin registers three native tools. No separate MCP server is needed.
 
-| Tool | Purpose |
-| --- | --- |
-| `fallback_status` | Inspect the calling session’s selection, rule, last failure and cooldowns. |
-| `fallback_settings` | Read saved rules, agents, available models and variants, and unsaved suggestions. |
-| `fallback_configure` | Propose a batch of rule changes and an optional shared cooldown. |
+| Tool                 | Purpose                                                                           |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `fallback_status`    | Inspect the calling session’s selection, rule, last failure and cooldowns.        |
+| `fallback_settings`  | Read saved rules, agents, available models and variants, and unsaved suggestions. |
+| `fallback_configure` | Propose a batch of rule changes and an optional shared cooldown.                  |
 
 `fallback_configure` opens a review form in the calling session. **Save**
 applies the whole batch across projects on that server. Cancelling or
@@ -205,19 +205,19 @@ full configuration into server storage, which then takes precedence over
       "options": {
         "agents": {
           "build": ["alpha/large#high", "beta/medium"],
-          "explore": ["alpha/small", "alpha/medium"]
+          "explore": ["alpha/small", "alpha/medium"],
         },
         "providers": {
-          "alpha": ["alpha/medium", "beta/small"]
+          "alpha": ["alpha/medium", "beta/small"],
         },
         "patterns": {
-          "alpha/*-fast": ["beta/small#high", "gamma/large"]
+          "alpha/*-fast": ["beta/small#high", "gamma/large"],
         },
         "cooldownSeconds": 600,
-        "disabled": { "agents": ["explore"], "providers": [] }
-      }
-    }
-  ]
+        "disabled": { "agents": ["explore"], "providers": [] },
+      },
+    },
+  ],
 }
 ```
 
@@ -265,21 +265,22 @@ full configuration into server storage, which then takes precedence over
 See [Releasing](https://github.com/tobiasfoerg/opencode-plugins/blob/main/RELEASING.md)
 for local packaging, CI checks and GitHub Releases.
 
-Tested with OpenCode 2.6.4 and Rune contract 1.22. The `opencode` project
-reference tracks [OpenCode’s `dev` branch](https://github.com/anomalyco/opencode/tree/dev/packages/plugin);
-the type checks use the pinned release SDK. Run these commands from the
-root of the full repository checkout:
+Tested with OpenCode 2.6.4 and Rune contract 1.22. Use [Vite+](https://viteplus.dev/guide/)
+and Node.js 26 from the repository root. The pnpm workspace pins the SDK,
+OpenCode CLI and Bun for development.
 
 ```sh
-npm ci
-npm run typecheck
-npm test
-npm run test:tear
-npm run test:fallback:live
+vp install --frozen-lockfile
+vp check --deny-warnings
+vp test
+vp run test:tear
+vp run test:fallback:live
 ```
 
-The local tests use Node.js 26 and mock the Rune and terminal interfaces.
-The Tear tests need Bun on `PATH`. They exercise concurrent settings saves,
+`vp check` checks formatting, lint rules and TypeScript types with tsrs.
+Use `vp fmt` to format files, `vp lint` to lint, or `vp run typecheck` for types only.
+The unit tests mock the Rune and terminal interfaces.
+The Tear tests exercise concurrent settings saves,
 retry order and cooldown recovery. `tests/server.tear.ts` runs the server
 plugin in memory with a virtual clock. Two sessions switch agents, encounter
 rate limits and reset routes while sharing a model catalog. `tests/edits.tear.ts`
@@ -294,9 +295,9 @@ the plugin after a switch and checks that reselecting an earlier backup
 preserves the manual model and variant, even after an interrupted write.
 `tests/reselection.tear.ts` delays the selection event or interrupts the
 recovery write and checks the next two prompts.
-Run a specific seed with `npm run test:tear -- --seed 19`.
+Run a specific seed with `vp run test:tear --seed 19`.
 
 The live test starts an isolated `opencode serve` with temporary configuration
 and two local provider stubs. It verifies that a backup removed or disabled
-during model resolution receives no request. It needs the `opencode` executable on `PATH`
-or `OPENCODE_BIN` set to its path. No provider account is required.
+during model resolution receives no request. Set `OPENCODE_BIN` to test a
+different executable. No provider account is required.

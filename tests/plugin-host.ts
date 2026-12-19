@@ -48,8 +48,10 @@ export async function openServer(data = new Map<string, unknown>()) {
             update: (id: string, edit: (agent: { model: ModelRef }) => void) => edit(agents.get(id)!),
         });
     }
-    const models = [...new Set([base, ...Object.values(paths).flat()].map(ref => ref.split("#")[0]))]
-        .map(ref => ({ ...parseRef(ref), variants: ["low", "high"] }));
+    const models = [...new Set([base, ...Object.values(paths).flat()].map((ref) => ref.split("#")[0]))].map((ref) => ({
+        ...parseRef(ref),
+        variants: ["low", "high"],
+    }));
     const hooks = {} as Hooks;
     const before: {
         list?: () => Promise<void>;
@@ -67,11 +69,21 @@ export async function openServer(data = new Map<string, unknown>()) {
     }
     let rpc!: RouteRPC;
     const close = await plugin.setup({
-        options: { agents: structuredClone(named), patterns: { "opencode-go/*": [sol], "opencode/*": [sol] }, cooldownSeconds: 600 },
+        options: {
+            agents: structuredClone(named),
+            patterns: { "opencode-go/*": [sol], "opencode/*": [sol] },
+            cooldownSeconds: 600,
+        },
         storage: {
-            async get(key: string) { return structuredClone(data.get(key)); },
-            async set(key: string, value: unknown) { data.set(key, structuredClone(value)); },
-            async remove(key: string) { data.delete(key); },
+            async get(key: string) {
+                return structuredClone(data.get(key));
+            },
+            async set(key: string, value: unknown) {
+                data.set(key, structuredClone(value));
+            },
+            async remove(key: string) {
+                data.delete(key);
+            },
         },
         model: {
             async list() {
@@ -81,17 +93,32 @@ export async function openServer(data = new Map<string, unknown>()) {
                 if (work) await work();
                 return { data: models };
             },
-            async default() { return { data: parseRef(base) }; },
+            async default() {
+                return { data: parseRef(base) };
+            },
         },
         agent: {
-            async get({ agentID }: { agentID: string }) { return { data: agents.get(agentID) }; },
-            async list() { return { data: [...agents.values()] }; },
-            async transform(apply: typeof transform) { transform = apply; reload(); },
-            async reload() { reload(); },
+            async get({ agentID }: { agentID: string }) {
+                return { data: agents.get(agentID) };
+            },
+            async list() {
+                return { data: [...agents.values()] };
+            },
+            async transform(apply: typeof transform) {
+                transform = apply;
+                reload();
+            },
+            async reload() {
+                reload();
+            },
         },
         session: {
-            async hook<K extends keyof Hooks>(key: K, handler: Hooks[K]) { hooks[key] = handler; },
-            async get({ sessionID }: { sessionID: string }) { return { ...sessions[sessionID] }; },
+            async hook<K extends keyof Hooks>(key: K, handler: Hooks[K]) {
+                hooks[key] = handler;
+            },
+            async get({ sessionID }: { sessionID: string }) {
+                return { ...sessions[sessionID] };
+            },
             async switchModel({ sessionID, model }: { sessionID: string; model: ModelRef }) {
                 if (before.switchModel) await before.switchModel(sessionID);
                 await pin(sessionID, model);
@@ -106,7 +133,13 @@ export async function openServer(data = new Map<string, unknown>()) {
         event: {
             subscribe({ signal, types }: { signal: AbortSignal; types: string[] }) {
                 if (!types.includes("session.model.selected")) return [];
-                signal.addEventListener("abort", () => { void writer.close(); }, { once: true });
+                signal.addEventListener(
+                    "abort",
+                    () => {
+                        void writer.close();
+                    },
+                    { once: true },
+                );
                 return changes.readable;
             },
         },

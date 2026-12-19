@@ -16,14 +16,16 @@ export function registerTools(editor: ToolEditor, actions: Actions) {
     editor.add({
         name: "fallback_status",
         options: { codemode: false },
-        description: "Show the selected model, fallback rule, last failure, diagnostics and cooldowns (Unix milliseconds). Read only.",
+        description:
+            "Show the selected model, fallback rule, last failure, diagnostics and cooldowns (Unix milliseconds). Read only.",
         input: empty,
         execute: async (_, { sessionID }) => output(await actions.status(sessionID)),
     });
     editor.add({
         name: "fallback_settings",
         options: { codemode: false },
-        description: "Read server-wide Fallback rules, cooldown, agents, model IDs, variants and suggested chains. Suggestions are unsaved.",
+        description:
+            "Read server-wide Fallback rules, cooldown, agents, model IDs, variants and suggested chains. Suggestions are unsaved.",
         input: empty,
         execute: async () => {
             const settings = await actions.settings();
@@ -34,24 +36,41 @@ export function registerTools(editor: ToolEditor, actions: Actions) {
     editor.add({
         name: "fallback_configure",
         options: { codemode: false },
-        description: "Propose server-wide Fallback changes after reading fallback_settings. The user must approve the exact batch in a session form. Respect cancellation. Use this tool for agent-requested edits.",
+        description:
+            "Propose server-wide Fallback changes after reading fallback_settings. The user must approve the exact batch in a session form. Respect cancellation. Use this tool for agent-requested edits.",
         input: {
             type: "object",
             additionalProperties: false,
             required: ["changes"],
             properties: {
-                cooldownSeconds: { type: "integer", minimum: 1, maximum: 86400, description: "Shared minimum cooldown." },
+                cooldownSeconds: {
+                    type: "integer",
+                    minimum: 1,
+                    maximum: 86400,
+                    description: "Shared minimum cooldown.",
+                },
                 changes: {
-                    type: "array", maxItems: 32, description: "One change per rule. Use [] for a cooldown-only change.",
+                    type: "array",
+                    maxItems: 32,
+                    description: "One change per rule. Use [] for a cooldown-only change.",
                     items: {
-                        type: "object", additionalProperties: false, required: ["scope", "name", "action"],
+                        type: "object",
+                        additionalProperties: false,
+                        required: ["scope", "name", "action"],
                         properties: {
                             scope: { type: "string", enum: ["agents", "providers", "patterns"] },
-                            name: { type: "string", description: "Agent ID, provider ID, or dynamic source pattern like openai/*." },
+                            name: {
+                                type: "string",
+                                description: "Agent ID, provider ID, or dynamic source pattern like openai/*.",
+                            },
                             action: { type: "string", enum: ["set", "enable", "disable", "delete"] },
                             models: {
-                                type: "array", minItems: 1, maxItems: 16, items: { type: "string" },
-                                description: "Only for set: full replacement in order. Agents/providers start with an exact primary. Patterns contain backups only. Use provider/model#variant or backup globs such as */*free, expanded once (16 models max).",
+                                type: "array",
+                                minItems: 1,
+                                maxItems: 16,
+                                items: { type: "string" },
+                                description:
+                                    "Only for set: full replacement in order. Agents/providers start with an exact primary. Patterns contain backups only. Use provider/model#variant or backup globs such as */*free, expanded once (16 models max).",
                             },
                         },
                     },
@@ -67,7 +86,7 @@ export function registerTools(editor: ToolEditor, actions: Actions) {
             } catch (error) {
                 return output({ error: error instanceof Error ? error.message : "Invalid Fallback changes." });
             }
-            if (!await actions.approve(sessionID, draft.summary, signal) || signal.aborted) {
+            if (!(await actions.approve(sessionID, draft.summary, signal)) || signal.aborted) {
                 return output({ saved: false, cancelled: true });
             }
             // Save the reviewed snapshot and its original revision. Never
