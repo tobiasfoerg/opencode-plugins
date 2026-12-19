@@ -1,0 +1,14 @@
+{
+  "name": "opencode-fallback",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Per-agent and provider fallback chains with automatic recovery for OpenCode V2.",
+  "type": "module",
+  "exports": {
+    ".": "./server.ts",
+    "./tui": "./tui.ts",
+    "./gui-experimental": "./gui/plugin.toml",
+    "./rpc": "./rpc.ts"
+  }
+}

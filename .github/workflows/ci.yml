@@ -1,0 +1,72 @@
+name: CI and GitHub Releases
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['fallback-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a release commit from main
+        if: github.ref_type == 'tag'
+        run: git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm install --global bun@1.5.0 @opencode/cli@2.6.4
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:tear -- --seed 19
+      - name: Package and test the extracted plugin
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            bash scripts/package.sh "$GITHUB_REF_NAME"
+          else
+            bash scripts/package.sh
+          fi
+          tar -xzf dist/fallback-*.tar.gz -C "$RUNNER_TEMP"
+          FALLBACK_PLUGIN_DIR="$RUNNER_TEMP/fallback" npm run test:fallback:live
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.ref_type == 'tag'
+        with:
+          name: fallback
+          path: |
+            dist/fallback-*.tar.gz*
+            dist/fallback-*.md
+          if-no-files-found: error
+
+  release:
+    needs: check
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fallback
+      - name: Publish tested archive and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archive="$GITHUB_REF_NAME.tar.gz"
+          sha256sum -c "$archive.sha256"
+          notes="$GITHUB_REF_NAME.md"
+          printf "\nInstall: \`opencode plugin add '%s'\`\n" "github:$GH_REPO#$GITHUB_REF_NAME::path:plugins/fallback" >> "$notes"
+          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
+            --verify-tag --title "Fallback ${GITHUB_REF_NAME#fallback-}" --notes-file "$notes"

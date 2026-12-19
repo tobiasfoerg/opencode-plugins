@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "references": {
+    "opencode": {
+      "repository": "anomalyco/opencode",
+      "branch": "dev",
+      "description": "OpenCode V2 plugin SDK, loaders and examples. See packages/plugin/src, packages/core/src/plugin and packages/desktop/plugins. Check the installed release tag for version-specific behavior."
+    }
+  }
+}
