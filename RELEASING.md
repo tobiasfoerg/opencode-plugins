@@ -32,6 +32,20 @@ rule for their own PRs. Use this exception only for self-authored changes.
 Inspect workflow and script changes before approving external runs. The PR
 job runs OpenCode against local stubs without any provider secrets.
 
+### OpenCode PR reviews
+
+Add `OPENAI_API_KEY` as an [environment secret](https://github.com/tobiasfoerg/opencode-plugins/settings/environments)
+in `opencode-review`, restricted to the `main` branch. Use a dedicated OpenAI
+API project with billing, access to `gpt-6.3-astra` and permission to create
+Responses. Set usage alerts. A ChatGPT subscription does not fund API calls.
+One key covers all plugins in this repository. Leave it unset to skip reviews.
+
+The separate review workflow sends the public diff to OpenAI on opening,
+reopening, marking ready or updating a collaborator PR to `main`. Diffs above
+100,000 bytes are skipped. The workflow never checks out the PR. It posts
+an advisory comment and cannot satisfy the required owner review. To retry,
+use **Actions → OpenCode PR review → Run workflow** on `main` with the PR number.
+
 Only admins can create `*-v*` tags. Nobody can move or delete them under
 these rules. Check the version and commit **before** pushing a tag.
 
