@@ -44,7 +44,7 @@ function run(name: string) {
         execFileSync("pnpm", ["run", script, ...args], { cwd: root, stdio: "inherit", env });
 
     if (command === "verify") {
-        test("test");
+        test("test", [], { ...process.env, COVERAGE_PLUGIN: name });
         if (pkg.scripts["test:tear"] || globSync(`${root}/tests/**/*.tear.ts`).length)
             test("test:tear", ["--seed", "19"]);
         test("package");

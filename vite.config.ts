@@ -16,7 +16,7 @@ export default defineConfig({
         coverage: {
             enabled: process.env.VITEST_COVERAGE === "true",
             provider: "v8",
-            include: ["plugins/*/src/lib/*.ts"],
+            include: [`plugins/${process.env.COVERAGE_PLUGIN || "*"}/src/lib/*.ts`],
             exclude: ["**/types.ts"],
             reporter: ["text", "html", "lcov"],
         },
