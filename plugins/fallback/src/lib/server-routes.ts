@@ -100,6 +100,12 @@ export function serverRoutes(deps: Dependencies) {
             });
             let timeout: ReturnType<typeof setTimeout> | undefined;
             try {
+                // OpenCode 2.6.4's switchModel has no cancellation or fencing
+                // token, and the plugin wrapper does not forward an abort
+                // signal. Timing out here could let the server apply the pin
+                // after a save released its barrier. Keep awaiting it so the
+                // confirmation and restore path runs; config saves bound
+                // their own wait and fail closed while this reader is active.
                 await switchModel(sessionID, parseRef(next.target));
                 const previous = await Promise.race([
                     confirmation,
