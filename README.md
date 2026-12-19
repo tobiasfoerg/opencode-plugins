@@ -21,17 +21,16 @@ The [MIT license](LICENSE) includes the original notices for Apoorv Darshan and 
 
 ## Install
 
-Tested with OpenCode V2 **2.6.4**. To install globally from GitHub and follow
-the development branch, run the command below. The `::path:` part selects
+Tested with OpenCode V2 **2.6.4**. To install the first release globally
+from GitHub, run the command below. The `::path:` part selects
 Fallback inside this repository.
 
 ```sh
-opencode plugin add 'github:tobiasfoerg/opencode-plugins#main::path:plugins/fallback'
+opencode plugin add 'github:tobiasfoerg/opencode-plugins#fallback-v0.1.0::path:plugins/fallback'
 ```
 
-OpenCode automatically follows `main`. For a published version, replace
-`main` with a tag from [Releases](https://github.com/tobiasfoerg/opencode-plugins/releases)
-when available. To keep an exact revision, use a full
+Choose another tag from [Releases](https://github.com/tobiasfoerg/opencode-plugins/releases)
+or use `main` to automatically follow development. To keep an exact revision, use a full
 commit hash. See [OpenCode’s plugin guide](https://opencode.ai/docs/plugins).
 
 For a single project, add the same entry to its `opencode.jsonc` instead.
@@ -40,7 +39,7 @@ Keep existing plugins and configure Fallback only once.
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["github:tobiasfoerg/opencode-plugins#main::path:plugins/fallback"]
+  "plugins": ["github:tobiasfoerg/opencode-plugins#fallback-v0.1.0::path:plugins/fallback"]
 }
 ```
 
@@ -58,7 +57,7 @@ release tag. Remove the entry to uninstall. For a global CLI installation,
 you can also run the following with the exact source you installed:
 
 ```sh
-opencode plugin remove 'github:tobiasfoerg/opencode-plugins#main::path:plugins/fallback'
+opencode plugin remove 'github:tobiasfoerg/opencode-plugins#fallback-v0.1.0::path:plugins/fallback'
 ```
 
 ### Install from an archive or local checkout
