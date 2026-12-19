@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "vite-plus/test";
 import ts from "typescript";
-import * as setup from "../plugins/fallback/src/lib/setup.ts";
+import * as setup from "../src/lib/setup.ts";
 
-const { outputText } = ts.transpileModule(readFileSync("plugins/fallback/src/lib/gui.ts", "utf8"), {
+const { outputText } = ts.transpileModule(readFileSync(new URL("../src/lib/gui.ts", import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 });
 

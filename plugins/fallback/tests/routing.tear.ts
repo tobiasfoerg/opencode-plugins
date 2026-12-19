@@ -1,14 +1,6 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import {
-    catalog,
-    chainFor,
-    fallback,
-    format,
-    parseRef,
-    recover,
-    validate,
-} from "../plugins/fallback/src/lib/chains.ts";
-import type { Cooldowns } from "../plugins/fallback/src/lib/types.ts";
+import { catalog, chainFor, fallback, format, parseRef, recover, validate } from "../src/lib/chains.ts";
+import type { Cooldowns } from "../src/lib/types.ts";
 
 const primary = "a/main#high";
 const approved = [primary, "b/fast#low", "c/last"];

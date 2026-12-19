@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, vi } from "vite-plus/test";
-import { configStore } from "../plugins/fallback/src/lib/config.ts";
-import { copyBackups, diagnostics, setDisabled, setupChain, statusLines } from "../plugins/fallback/src/lib/setup.ts";
+import { configStore } from "../src/lib/config.ts";
+import { copyBackups, diagnostics, setDisabled, setupChain, statusLines } from "../src/lib/setup.ts";
 import {
     available,
     catalog,
@@ -12,8 +12,8 @@ import {
     recover,
     temporary,
     validate,
-} from "../plugins/fallback/src/lib/chains.ts";
-import { suggestions, validRef, visibleAgents } from "../plugins/fallback/src/lib/suggestions.ts";
+} from "../src/lib/chains.ts";
+import { suggestions, validRef, visibleAgents } from "../src/lib/suggestions.ts";
 
 const models = catalog([
     { providerID: "a", id: "one", variants: [{ id: "fast" }] },
@@ -220,7 +220,7 @@ vi.mock("@opencode/plugin/tui", () => ({ Plugin: { define: (value) => value } })
 vi.mock("@opencode/plugin/rpc", () => ({ Rpc: { define: (value) => value } }));
 
 test("TUI palette uses the routed location and asks before saving an edited chain", async () => {
-    const { default: tui } = await import("../plugins/fallback/src/tui.ts");
+    const { default: tui } = await import("../src/tui.ts");
     const answers = ["agents:helper", "1", "remove", "done"];
     let confirmed = false;
     let saved;

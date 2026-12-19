@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { applicablePattern, bestPattern, expand, matches, validPattern } from "../plugins/fallback/src/lib/patterns.ts";
+import { applicablePattern, bestPattern, expand, matches, validPattern } from "../src/lib/patterns.ts";
 
 const models = [
     { providerID: "a", id: "one", variants: [] },

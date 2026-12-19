@@ -98,7 +98,8 @@ try {
     probe.close();
     await mkdir(config, { recursive: true });
     const standalone = join(root, "fallback");
-    await cp(resolve(process.env.FALLBACK_PLUGIN_DIR || "plugins/fallback"), standalone, { recursive: true });
+    const source = process.env.FALLBACK_PLUGIN_DIR || resolve(import.meta.dirname, "../..");
+    await cp(source, standalone, { recursive: true });
     // Let a real RPC save finish after OpenCode resolves the backup but
     // before it builds that model's request. Only the fixture has this hook.
     const pausePlugin = join(root, "pause-backup");

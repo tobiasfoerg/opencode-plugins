@@ -11,7 +11,7 @@ export default defineConfig({
         sortPackageJson: false,
         overrides: [{ files: ["**/*.{json,yml,yaml,md}"], options: { tabWidth: 2 } }],
     },
-    test: { include: ["tests/**/*.test.{mjs,ts}"] },
+    test: { include: ["tests/**/*.test.{mjs,ts}", "plugins/*/tests/**/*.test.{mjs,ts}"] },
     lint: {
         jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
         rules: { "vite-plus/prefer-vite-plus-imports": "error" },

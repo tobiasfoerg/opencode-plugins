@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { chainFor, ruleFor, validate } from "../plugins/fallback/src/lib/chains.ts";
-import { configure } from "../plugins/fallback/src/lib/editor.ts";
-import { copyBackups, setDisabled } from "../plugins/fallback/src/lib/setup.ts";
-import { suggestions } from "../plugins/fallback/src/lib/suggestions.ts";
+import { chainFor, ruleFor, validate } from "../src/lib/chains.ts";
+import { configure } from "../src/lib/editor.ts";
+import { copyBackups, setDisabled } from "../src/lib/setup.ts";
+import { suggestions } from "../src/lib/suggestions.ts";
 
 const config = validate({
     agents: { helper: ["a/one"] },

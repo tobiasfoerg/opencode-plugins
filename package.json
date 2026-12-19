@@ -15,7 +15,7 @@
     "check": "vp check --deny-warnings",
     "test": "vp test",
     "test:tear": "tear test --runs 200",
-    "test:fallback:live": "node tests/live/fallback.mjs"
+    "test:fallback:live": "node plugins/fallback/tests/live/fallback.mjs"
   },
   "devDependencies": {
     "@anomaly/tear": "^0.4.0",

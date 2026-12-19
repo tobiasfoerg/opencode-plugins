@@ -278,7 +278,7 @@ vp run verify
 
 ```sh
 vp check --deny-warnings
-vp test
+vp test plugins/fallback
 vp run test:tear
 vp run test:fallback:live
 ```

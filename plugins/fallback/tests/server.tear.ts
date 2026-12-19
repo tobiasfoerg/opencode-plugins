@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { format } from "../plugins/fallback/src/lib/chains.ts";
+import { format } from "../src/lib/chains.ts";
 import { openServer, paths, type Agent, type Server } from "./plugin-host.ts";
 
 type Action = { op: "prompt" | "fail" | "reset"; agent: Agent };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { format, parseRef } from "../plugins/fallback/src/lib/chains.ts";
+import { format, parseRef } from "../src/lib/chains.ts";
 import { openServer, paths } from "./plugin-host.ts";
 import { pending } from "./pending-retry.ts";
 

@@ -6,6 +6,14 @@
   "license": "MIT",
   "description": "Per-agent and provider fallback chains with automatic recovery for OpenCode V2.",
   "type": "module",
+  "files": [
+    "src/*.ts",
+    "src/lib/*.ts",
+    "src/plugin.toml",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
   "exports": {
     ".": "./src/server.ts",
     "./tui": "./src/tui.ts",
