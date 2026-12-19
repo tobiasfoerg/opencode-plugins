@@ -42,8 +42,11 @@ export default Rpc.define({
             schema: {
                 ...object,
                 properties: {
-                    sessionID: { type: "string" }, agent: { type: "string" },
-                    from: { type: "string" }, to: { type: "string" }, reason: { type: "string" },
+                    sessionID: { type: "string" },
+                    agent: { type: "string" },
+                    from: { type: "string" },
+                    to: { type: "string" },
+                    reason: { type: "string" },
                 },
                 required: ["sessionID", "agent", "from", "to", "reason"],
                 additionalProperties: false,

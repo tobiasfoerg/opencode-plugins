@@ -9,7 +9,7 @@ export { diagnostics, isDisabled, setDisabled } from "./rules.ts";
 type Choice = { value: string; label: string; description?: string };
 type Answer = Promise<string | null | undefined>;
 export type Guide = {
-    select(title: string, options: Choice[], current?: string): Answer;
+    select(this: void, title: string, options: Choice[], current?: string): Answer;
     multi?(title: string, choices: Choice[], description?: string): Promise<string[] | undefined>;
     snapshot?(models: Settings["models"], limit: number): Promise<string[]>;
     confirm(title: string, body: string): Promise<boolean | undefined>;
@@ -34,14 +34,22 @@ export function statusLines(status: Status, now: number) {
 
 export async function chooseVariant(guide: Guide, ref: string, variants: string[], current?: string) {
     const choices = variants.filter((id) => id !== "default");
-    const variant = choices.length ? await guide.select(`Variant for ${ref}`, [
-        { value: "default", label: "Default variant" },
-        ...choices.map((value) => ({ value, label: value })),
-    ], current || "default") : "default";
+    const variant = choices.length
+        ? await guide.select(
+              `Variant for ${ref}`,
+              [{ value: "default", label: "Default variant" }, ...choices.map((value) => ({ value, label: value }))],
+              current || "default",
+          )
+        : "default";
     if (variant) return ref + (variant === "default" ? "" : "#" + variant);
 }
 
-export async function chooseModel(guide: Guide, catalog: Map<string, Settings["models"][number]>, title: string, extra: Choice[] = []) {
+export async function chooseModel(
+    guide: Guide,
+    catalog: Map<string, Settings["models"][number]>,
+    title: string,
+    extra: Choice[] = [],
+) {
     const choices = [...extra, ...[...catalog.keys()].sort().map((value) => ({ value, label: value }))];
     const ref = await guide.select(title, choices);
     if (!ref || extra.some((option) => option.value === ref)) return ref;
@@ -51,9 +59,20 @@ export async function chooseModel(guide: Guide, catalog: Map<string, Settings["m
 }
 
 // Single-select hosts can review one suggestion immediately or mark several.
-export async function selectMany(guide: Guide, title: string, choices: Choice[], setupSummary?: string, modelLimit?: number) {
+export async function selectMany(
+    guide: Guide,
+    title: string,
+    choices: Choice[],
+    setupSummary?: string,
+    modelLimit?: number,
+) {
     const options = [...choices];
-    if (setupSummary) options.push({ value: "custom", label: "Customize instead", description: "Select alone to choose your own agent or provider and backup." });
+    if (setupSummary)
+        options.push({
+            value: "custom",
+            label: "Customize instead",
+            description: "Select alone to choose your own agent or provider and backup.",
+        });
     if (guide.multi) {
         let selected = await guide.multi(title, options, setupSummary);
         while (selected?.includes("custom") && selected.length > 1) {
@@ -61,7 +80,8 @@ export async function selectMany(guide: Guide, title: string, choices: Choice[],
         }
         return selected;
     }
-    if (choices.length > 1) options.unshift({ value: "multiple", label: modelLimit ? "Select multiple models" : "Select multiple agents" });
+    if (choices.length > 1)
+        options.unshift({ value: "multiple", label: modelLimit ? "Select multiple models" : "Select multiple agents" });
     if (modelLimit && choices.length > 1 && choices.length <= modelLimit) {
         options.unshift({ value: "all", label: `All ${choices.length} matches` });
     }
@@ -112,9 +132,14 @@ export function copyBackups(settings: Settings, source: string[], targets: strin
     const visible = new Set(visibleAgents(settings));
     for (const name of new Set(targets)) {
         const primary = settings.agentModels?.[name];
-        if (visible.has(name) && primary && validRef(primary, settings.models) &&
-            !Object.hasOwn(settings.config.agents, name) && !applicablePattern(settings.config, primary) &&
-            !Object.hasOwn(settings.config.providers, primary.split("/")[0])) {
+        if (
+            visible.has(name) &&
+            primary &&
+            validRef(primary, settings.models) &&
+            !Object.hasOwn(settings.config.agents, name) &&
+            !applicablePattern(settings.config, primary) &&
+            !Object.hasOwn(settings.config.providers, primary.split("/")[0])
+        ) {
             const backups = backupsFor(settings, source, primary);
             if (backups.length) {
                 agents[name] = [primary, ...backups];
@@ -129,7 +154,8 @@ export function copyBackups(settings: Settings, source: string[], targets: strin
 export async function selectCopies(settings: Settings, source: string[], guide: Guide) {
     const { agents } = copyBackups(settings, source, visibleAgents(settings));
     const choices = Object.entries(agents).map(([name, chain]) => ({
-        value: `agents:${name}`, label: `${name} · ${chain.join(" → ")}`,
+        value: `agents:${name}`,
+        label: `${name} · ${chain.join(" → ")}`,
     }));
     if (!choices.length) throw new Error("No unconfigured agents can use these backups.");
     const selected = await selectMany(guide, "Apply backups · keep each primary", choices);
@@ -151,10 +177,18 @@ export function targets(settings: Settings, current?: string, includeExisting = 
             const provider = primary?.split("/")[0];
             const pattern = primary && applicablePattern(config, primary);
             const inherited = provider && config.providers[provider];
-            const summary = chain ? (isDisabled(config, scope, name) ? "Disabled" : `${chain.length} model${chain.length === 1 ? "" : "s"}`)
-                : pattern ? `Override ${pattern}` : inherited ? `Override ${provider} default` : "Add fallback";
+            const summary = chain
+                ? isDisabled(config, scope, name)
+                    ? "Disabled"
+                    : `${chain.length} model${chain.length === 1 ? "" : "s"}`
+                : pattern
+                  ? `Override ${pattern}`
+                  : inherited
+                    ? `Override ${provider} default`
+                    : "Add fallback";
             const option = {
-                value: `${scope}:${name}`, label: `${scope === "providers" ? "Provider: " : ""}${name} · ${summary}`,
+                value: `${scope}:${name}`,
+                label: `${scope === "providers" ? "Provider: " : ""}${name} · ${summary}`,
                 description: chain?.join(" → ") || primary,
             };
             if (scope === "agents" && name === current) options.unshift(option);
@@ -180,8 +214,11 @@ export async function reviewNew(settings: Settings, guide: Guide, scope: Exclude
         else if (override) lines.push(`This overrides ${provider} default: ${override.join(" → ")}`);
         lines.push(chain.join(" → "), ...diagnostics(chain, models));
     }
-    lines.push(`Cooldown: ${config.cooldownSeconds}s`, "Listed providers may receive conversation context and charge for usage.");
-    if (!await guide.confirm("Save these server-wide settings?", lines.join("\n"))) return;
+    lines.push(
+        `Cooldown: ${config.cooldownSeconds}s`,
+        "Listed providers may receive conversation context and charge for usage.",
+    );
+    if (!(await guide.confirm("Save these server-wide settings?", lines.join("\n")))) return;
     const updated = { ...config, [scope]: { ...config[scope], ...rules } };
     return { scope, name: names[0], count: names.length, input: { revision, config: updated } };
 }
@@ -190,8 +227,10 @@ export async function newChain(settings: Settings, guide: Guide, scope: Exclude<
     const catalog = new Map(settings.models.map((m) => [`${m.providerID}/${m.id}`, m]));
     if (catalog.size < 2) throw new Error("Connect at least two chat models to create a chain.");
     const preferred = scope === "agents" && settings.agentModels?.[name];
-    const primary = preferred && validRef(preferred, settings.models) ? preferred :
-        await chooseModel(guide, catalog, `Choose the primary model for ${name}`);
+    const primary =
+        preferred && validRef(preferred, settings.models)
+            ? preferred
+            : await chooseModel(guide, catalog, `Choose the primary model for ${name}`);
     if (!primary) return;
     catalog.delete(primary.split("#")[0]);
     const copies = new Map<string, string[]>();
@@ -207,7 +246,10 @@ export async function newChain(settings: Settings, guide: Guide, scope: Exclude<
     }
     const choice = await chooseModel(guide, catalog, `Add backup for ${name} · ${primary}`, extra);
     if (!choice) return;
-    const backups = choice === "glob" && guide.snapshot ? await guide.snapshot([...catalog.values()], 15) : copies.get(choice) || [choice];
+    const backups =
+        choice === "glob" && guide.snapshot
+            ? await guide.snapshot([...catalog.values()], 15)
+            : copies.get(choice) || [choice];
     if (!backups.length) return;
     return reviewNew(settings, guide, scope, { [name]: [primary, ...backups] });
 }
@@ -223,19 +265,26 @@ export async function setupChain(settings: Settings, currentAgent: string | unde
         const summary = [
             `${models.length} models · ${config.cooldownSeconds}s cooldown`,
             ...(configured.length ? [`Agent rules: ${configured.join(", ")}`] : []),
-            ...(Object.keys(config.providers).length ? [`Provider defaults: ${Object.keys(config.providers).join(", ")}`] : []),
+            ...(Object.keys(config.providers).length
+                ? [`Provider defaults: ${Object.keys(config.providers).join(", ")}`]
+                : []),
             ...(config.patterns ? [`Model patterns: ${Object.keys(config.patterns).join(", ")}`] : []),
         ].join("\n");
         const active = proposals.findIndex((s) => s.name === currentAgent);
         if (active > 0) proposals.unshift(...proposals.splice(active, 1));
         const choices = proposals.map(({ name, primary, backups, reason }) => ({
-            value: `agents:${name}`, label: `${name} → ${backups.join(" → ")}`, description: `Primary: ${primary}\n${reason}`,
+            value: `agents:${name}`,
+            label: `${name} → ${backups.join(" → ")}`,
+            description: `Primary: ${primary}\n${reason}`,
         }));
         const selected = await selectMany(guide, title, choices, summary);
         if (!selected?.length) return;
         if (!selected.includes("custom")) {
-            const rules = Object.fromEntries(proposals.filter((s) => selected.includes(`agents:${s.name}`))
-                .map((s) => [s.name, [s.primary, ...s.backups]]));
+            const rules = Object.fromEntries(
+                proposals
+                    .filter((s) => selected.includes(`agents:${s.name}`))
+                    .map((s) => [s.name, [s.primary, ...s.backups]]),
+            );
             return reviewNew(settings, guide, "agents", rules);
         }
     }

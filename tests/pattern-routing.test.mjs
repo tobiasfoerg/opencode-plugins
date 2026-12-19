@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vite-plus/test";
 import { chainFor, ruleFor, validate } from "../plugins/fallback/chains.ts";
 import { configure } from "../plugins/fallback/editor.ts";
 import { copyBackups, setDisabled } from "../plugins/fallback/gui/setup.ts";
@@ -9,7 +9,9 @@ const config = validate({
     agents: { helper: ["a/one"] },
     providers: { a: ["a/default"], b: ["b/default"] },
     patterns: {
-        "*/*": ["a/global"], "a/*": ["b/general"], "a/s*": ["b/specific"],
+        "*/*": ["a/global"],
+        "a/*": ["b/general"],
+        "a/s*": ["b/specific"],
         "a/special": ["a/special#low", "b/exact"],
     },
 });
@@ -32,8 +34,15 @@ test("original model and variant precede snapshots; priority and paused rules ar
 });
 
 test("only source keys can contain wildcards; invalid snapshots and disabled markers are rejected", () => {
-    for (const patterns of [null, [], { "*": ["a/b"] }, { "*/*": ["a/*"] }, { "a/*": [] },
-        { "a/*": ["a/b", "a/b#fast"] }, { "a/*#fast": ["a/b"] }]) {
+    for (const patterns of [
+        null,
+        [],
+        { "*": ["a/b"] },
+        { "*/*": ["a/*"] },
+        { "a/*": [] },
+        { "a/*": ["a/b", "a/b#fast"] },
+        { "a/*#fast": ["a/b"] },
+    ]) {
         assert.throws(() => validate({ patterns }));
     }
     assert.throws(() => validate({ disabled: { patterns: ["a/*"] } }));
@@ -42,31 +51,51 @@ test("only source keys can contain wildcards; invalid snapshots and disabled mar
 });
 
 test("suggestions and bulk copies skip agents already covered by model patterns", () => {
-    const settings = { config: validate({ patterns: { "a/*": ["b/two"] } }),
-        models: [{ providerID: "a", id: "one", variants: [] }, { providerID: "b", id: "two", variants: [] }],
-        agents: ["build"], agentModels: { build: "a/one" } };
+    const settings = {
+        config: validate({ patterns: { "a/*": ["b/two"] } }),
+        models: [
+            { providerID: "a", id: "one", variants: [] },
+            { providerID: "b", id: "two", variants: [] },
+        ],
+        agents: ["build"],
+        agentModels: { build: "a/one" },
+    };
     assert.deepEqual(suggestions(settings), []);
     assert.deepEqual(copyBackups(settings, ["a/base", "b/two"], ["build"]).skipped, ["build"]);
 });
 
 test("snapshot review saves only selected exact refs, in order, and supports cancellation", async () => {
-    const settings = { config: validate({}), revision: "v1", agents: [], models: ["z-free", "a-free", "paid"]
-        .map((id) => ({ providerID: "b", id, variants: [] })) };
+    const settings = {
+        config: validate({}),
+        revision: "v1",
+        agents: [],
+        models: ["z-free", "a-free", "paid"].map((id) => ({ providerID: "b", id, variants: [] })),
+    };
     const run = async (save) => {
         const answers = ["*/*free"];
-        return configure({
-            prompt: async () => answers.shift(),
-            select: async ({ options }) => options.some((o) => o.value === "glob") && answers.length ? "glob" : "done",
-            multi: async (_, choices) => {
-                assert.deepEqual(choices.map((o) => o.value), ["b/a-free", "b/z-free"]);
-                return ["b/z-free", "b/a-free"];
+        return configure(
+            {
+                prompt: async () => answers.shift(),
+                select: async ({ options }) =>
+                    options.some((o) => o.value === "glob") && answers.length ? "glob" : "done",
+                multi: async (_, choices) => {
+                    assert.deepEqual(
+                        choices.map((o) => o.value),
+                        ["b/a-free", "b/z-free"],
+                    );
+                    return ["b/z-free", "b/a-free"];
+                },
+                confirm: async ({ message }) => {
+                    assert.match(message, /a\/\*/);
+                    assert.match(message, /b\/a-free → b\/z-free/);
+                    return save;
+                },
             },
-            confirm: async ({ message }) => {
-                assert.match(message, /a\/\*/);
-                assert.match(message, /b\/a-free → b\/z-free/);
-                return save;
-            },
-        }, settings, "edit", undefined, "a/*");
+            settings,
+            "edit",
+            undefined,
+            "a/*",
+        );
     };
     assert.equal(await run(false), undefined);
     const draft = await run(true);

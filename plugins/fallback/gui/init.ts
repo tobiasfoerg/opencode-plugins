@@ -2,8 +2,20 @@ import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 import type { BlockedNotice, Methods, Result, Rules, Settings, SwitchNotice } from "../types";
 import {
-    applicablePattern, copyBackups, diagnostics, expand, isDisabled, selectCopies, setDisabled,
-    setupChain, snapshotModels, statusLines, validPattern, validRef, visibleAgents, type Guide,
+    applicablePattern,
+    copyBackups,
+    diagnostics,
+    expand,
+    isDisabled,
+    selectCopies,
+    setDisabled,
+    setupChain,
+    snapshotModels,
+    statusLines,
+    validPattern,
+    validRef,
+    visibleAgents,
+    type Guide,
 } from "./setup";
 
 export default plugin.defineWindow((ctx) => {
@@ -36,15 +48,24 @@ export default plugin.defineWindow((ctx) => {
     let request = 0;
     const guide: Guide = {
         select: (title, options, value) => Dialog.SelectAsync({ title, options, value, placeholder: "Search…" }),
-        confirm: (title, body) => Dialog.ConfirmAsync({ title, body: `Server: ${server || current()}\n${body}`, confirmLabel: "Save" }),
+        confirm: (title, body) =>
+            Dialog.ConfirmAsync({ title, body: `Server: ${server || current()}\n${body}`, confirmLabel: "Save" }),
     };
-    seconds.Changed.Connect(() => { if (!busy && state && Server.CanWrite()) edit(); });
+    seconds.Changed.Connect(() => {
+        if (!busy && state && Server.CanWrite()) edit();
+    });
 
     Server.OnEvent<SwitchNotice | BlockedNotice>("rpc.fallback.", { server: "*" }).Connect((event) => {
         const notice = event.data;
         const session = Sessions.Routed();
-        if (!notice || !session || session.id !== notice.sessionID || session.serverId !== event.serverId ||
-            session.serverId !== current()) return;
+        if (
+            !notice ||
+            !session ||
+            session.id !== notice.sessionID ||
+            session.serverId !== event.serverId ||
+            session.serverId !== current()
+        )
+            return;
         if (event.type === "rpc.fallback.blocked") return Toast.Error(notice.reason);
         if (event.type !== "rpc.fallback.switched" || !("to" in notice)) return;
         const recovery = notice.reason === "Cooldown ended";
@@ -57,7 +78,12 @@ export default plugin.defineWindow((ctx) => {
         });
     });
 
-    async function rpc<K extends keyof Methods>(method: K, input: Methods[K]["input"], target: string, directory: string) {
+    async function rpc<K extends keyof Methods>(
+        method: K,
+        input: Methods[K]["input"],
+        target: string,
+        directory: string,
+    ) {
         const options = directory ? { server: target, directory } : { server: target };
         const res = await Server.RpcAsync<{ output: Result<Methods[K]["output"]> }>(id, method, input, options);
         if (!res.ok || !res.json) throw new Error(unavailable);
@@ -69,8 +95,12 @@ export default plugin.defineWindow((ctx) => {
 
     function targets() {
         if (!state) return [];
-        const known = scope === "agents" ? visibleAgents(state) :
-            scope === "providers" ? state.models.map((m) => m.providerID) : [];
+        const known =
+            scope === "agents"
+                ? visibleAgents(state)
+                : scope === "providers"
+                  ? state.models.map((m) => m.providerID)
+                  : [];
         return [...new Set([...Object.keys(state.config[scope] || {}), ...known])];
     }
 
@@ -117,9 +147,12 @@ export default plugin.defineWindow((ctx) => {
         changed.Fire();
         task.spawn(async () => {
             try {
-                const result = input ? await rpc("save", input, target, directory) : await rpc("read", {}, target, directory);
+                const result = input
+                    ? await rpc("save", input, target, directory)
+                    : await rpc("read", {}, target, directory);
                 if (token !== request) return;
-                if (!result.config || !Array.isArray(result.models) || !Array.isArray(result.agents)) throw new Error(unavailable);
+                if (!result.config || !Array.isArray(result.models) || !Array.isArray(result.agents))
+                    throw new Error(unavailable);
                 showSettings(result);
                 if (save) Toast.Success("Fallback settings saved", target);
             } catch (e) {
@@ -134,7 +167,7 @@ export default plugin.defineWindow((ctx) => {
     }
 
     async function reload() {
-        if (dirty && !await Dialog.ConfirmAsync({ title: "Discard unsaved chains?", confirmLabel: "Reload" })) return;
+        if (dirty && !(await Dialog.ConfirmAsync({ title: "Discard unsaved chains?", confirmLabel: "Reload" }))) return;
         if (server !== current()) {
             state = undefined;
             dirty = false;
@@ -163,7 +196,8 @@ export default plugin.defineWindow((ctx) => {
             const settings = await rpc("read", {}, target, directory);
             const result = await setupChain(settings, routed?.agent, {
                 select: guide.select,
-                confirm: (title, body) => Dialog.ConfirmAsync({ title, body: `Server: ${target}\n${body}`, confirmLabel: "Save" }),
+                confirm: (title, body) =>
+                    Dialog.ConfirmAsync({ title, body: `Server: ${target}\n${body}`, confirmLabel: "Save" }),
             });
             if (!result) return;
             if (token !== request || target !== current() || !Server.CanWrite()) {
@@ -190,24 +224,42 @@ export default plugin.defineWindow((ctx) => {
     function page(v: View, active: string) {
         const mismatch = active !== server;
         const disabled = busy || mismatch || !Server.CanWrite();
-        const button = (key: string, text: string, run: () => void | Promise<void>, off = false) => ui.button({
-            key, text, size: "small", variant: key === "save" ? "primary" : "neutral",
-            disabled: busy || off || (key !== "reload" && disabled),
-            onPress: v.Handler(() => { if (!busy && !off && (key === "reload" || !disabled)) return run(); }),
-        });
-        const row = (key: string, children: UiNode[]) => ui.row({ key, w: "full", gap: 6, align: "center", wrap: true }, children);
+        const button = (key: string, text: string, run: () => void | Promise<void>, off = false) =>
+            ui.button({
+                key,
+                text,
+                size: "small",
+                variant: key === "save" ? "primary" : "neutral",
+                disabled: busy || off || (key !== "reload" && disabled),
+                onPress: v.Handler(() => {
+                    if (!busy && !off && (key === "reload" || !disabled)) return run();
+                }),
+            });
+        const row = (key: string, children: UiNode[]) =>
+            ui.row({ key, w: "full", gap: 6, align: "center", wrap: true }, children);
         const hint = (text: string) => ui.text(text, { size: 12, color: "text-weak", wrap: true });
-        const select = (key: string, label: string, value: string, options: (string | UiSelectOption)[],
-            apply: (next: string) => void) => ui.select({
-            key, label, value, placeholder: label, w: "full", maxW: 330,
-            options: options.map((item) => typeof item === "string" ? { label: item, value: item } : item),
-            disabled: disabled || !options.length,
-            onChange: v.Handler((event) => {
-                if (busy || disabled || typeof event.value !== "string") return;
-                apply(event.value);
-                changed.Fire();
-            }),
-        });
+        const select = (
+            key: string,
+            label: string,
+            value: string,
+            options: (string | UiSelectOption)[],
+            apply: (next: string) => void,
+        ) =>
+            ui.select({
+                key,
+                label,
+                value,
+                placeholder: label,
+                w: "full",
+                maxW: 330,
+                options: options.map((item) => (typeof item === "string" ? { label: item, value: item } : item)),
+                disabled: disabled || !options.length,
+                onChange: v.Handler((event) => {
+                    if (busy || disabled || typeof event.value !== "string") return;
+                    apply(event.value);
+                    changed.Fire();
+                }),
+            });
         const items: UiNode[] = [
             row("toolbar", [
                 ui.text(`Server: ${server}`, { weight: "semibold", wrap: true }),
@@ -230,16 +282,19 @@ export default plugin.defineWindow((ctx) => {
         const primary = scope === "agents" ? state.agentModels?.[name] : undefined;
         const origin = primary?.split("/")[0];
         const pattern = scope === "agents" && primary ? applicablePattern(config, primary) : undefined;
-        const inherited = !storedChain.length && origin &&
-            (pattern && primary ? [primary, ...(config.patterns?.[pattern] || []).filter((r) => base(r) !== base(primary))] : config.providers[origin]);
-        const chain = storedChain.length ? storedChain : (primary && validRef(primary, state.models) ? [primary] : []);
+        const inherited =
+            !storedChain.length &&
+            origin &&
+            (pattern && primary
+                ? [primary, ...(config.patterns?.[pattern] || []).filter((r) => base(r) !== base(primary))]
+                : config.providers[origin]);
+        const chain = storedChain.length ? storedChain : primary && validRef(primary, state.models) ? [primary] : [];
         function setChain(entries: string[]) {
             if (!name || busy) return;
             if (entries.length) {
                 if (scope === "patterns") config.patterns = rules;
                 rules[name] = entries;
-            }
-            else {
+            } else {
                 delete rules[name];
                 overriding = false;
                 setDisabled(config, scope, name, false);
@@ -253,25 +308,56 @@ export default plugin.defineWindow((ctx) => {
             setChain(copy);
         }
         items.push(
-            hint("Applies to all projects on this server. A manual selection goes first. Agent rules take priority over patterns and provider defaults."),
+            hint(
+                "Applies to all projects on this server. A manual selection goes first. Agent rules take priority over patterns and provider defaults.",
+            ),
             row("target", [
-                select("scope", "Rule type", scope, [
-                    { value: "agents", label: "Agent" }, { value: "providers", label: "Provider default" },
-                    { value: "patterns", label: "Model pattern" },
-                ], (value) => { scope = value === "agents" || value === "patterns" ? value : "providers"; name = targets()[0] || ""; resetPicker(); }),
-                select("name", "Choose a rule", name, (scope === "agents"
-                    ? [...new Set([...visibleAgents(state), ...Object.keys(config.agents)])]
-                    : [...new Set([...targets(), ...(name ? [name] : [])])]).map((value) => ({
-                    value, label: value + (Array.isArray(rules[value]) ? ` (${rules[value].length})` : "") +
-                        (isDisabled(config, scope, value) ? " · Disabled" : ""),
-                })), (value) => { name = value; resetPicker(); }),
+                select(
+                    "scope",
+                    "Rule type",
+                    scope,
+                    [
+                        { value: "agents", label: "Agent" },
+                        { value: "providers", label: "Provider default" },
+                        { value: "patterns", label: "Model pattern" },
+                    ],
+                    (value) => {
+                        scope = value === "agents" || value === "patterns" ? value : "providers";
+                        name = targets()[0] || "";
+                        resetPicker();
+                    },
+                ),
+                select(
+                    "name",
+                    "Choose a rule",
+                    name,
+                    (scope === "agents"
+                        ? [...new Set([...visibleAgents(state), ...Object.keys(config.agents)])]
+                        : [...new Set([...targets(), ...(name ? [name] : [])])]
+                    ).map((value) => ({
+                        value,
+                        label:
+                            value +
+                            (Array.isArray(rules[value]) ? ` (${rules[value].length})` : "") +
+                            (isDisabled(config, scope, value) ? " · Disabled" : ""),
+                    })),
+                    (value) => {
+                        name = value;
+                        resetPicker();
+                    },
+                ),
             ]),
         );
         if (scope === "patterns") {
             const matchesForPattern = name && validPattern(name) ? expand(name, state.models) : [];
-            items.push(hint("Source patterns include future matches. Each matching model keeps its variant and uses only the saved backups."),
+            items.push(
+                hint(
+                    "Source patterns include future matches. Each matching model keeps its variant and uses only the saved backups.",
+                ),
                 button("new-pattern", "New model pattern", async () => {
-                    const entered = (await Dialog.PromptAsync({ title: "Source model pattern", placeholder: "openai/* or */*free" }))?.trim();
+                    const entered = (
+                        await Dialog.PromptAsync({ title: "Source model pattern", placeholder: "openai/* or */*free" })
+                    )?.trim();
                     if (!entered || !stillEditing()) return;
                     if (!validPattern(entered)) {
                         Toast.Error("Use provider/model with * wildcards and no variant.");
@@ -280,33 +366,59 @@ export default plugin.defineWindow((ctx) => {
                     name = entered;
                     resetPicker();
                     changed.Fire();
-                }));
-            if (name) items.push(hint(`${matchesForPattern.length} matching model${matchesForPattern.length === 1 ? "" : "s"}: ${matchesForPattern.join(", ") || "none"}`));
-            if (storedChain.length) items.push(button("rename-pattern", "Edit source pattern", async () => {
-                const entered = (await Dialog.PromptAsync({ title: "Edit source pattern", initial: name }))?.trim();
-                if (!entered || entered === name || !stillEditing()) return;
-                if (!validPattern(entered)) { error = "Enter a valid model pattern."; changed.Fire(); return; }
-                if (Object.hasOwn(rules, entered)) { error = "That model pattern already exists."; changed.Fire(); return; }
-                const chain = rules[name];
-                delete rules[name];
-                rules[entered] = chain;
-                const wasDisabled = isDisabled(config, "patterns", name);
-                setDisabled(config, "patterns", name, false);
-                setDisabled(config, "patterns", entered, wasDisabled);
-                name = entered;
-                edit();
-            }));
+                }),
+            );
+            if (name)
+                items.push(
+                    hint(
+                        `${matchesForPattern.length} matching model${matchesForPattern.length === 1 ? "" : "s"}: ${matchesForPattern.join(", ") || "none"}`,
+                    ),
+                );
+            if (storedChain.length)
+                items.push(
+                    button("rename-pattern", "Edit source pattern", async () => {
+                        const entered = (
+                            await Dialog.PromptAsync({ title: "Edit source pattern", initial: name })
+                        )?.trim();
+                        if (!entered || entered === name || !stillEditing()) return;
+                        if (!validPattern(entered)) {
+                            error = "Enter a valid model pattern.";
+                            changed.Fire();
+                            return;
+                        }
+                        if (Object.hasOwn(rules, entered)) {
+                            error = "That model pattern already exists.";
+                            changed.Fire();
+                            return;
+                        }
+                        const chain = rules[name];
+                        delete rules[name];
+                        rules[entered] = chain;
+                        const wasDisabled = isDisabled(config, "patterns", name);
+                        setDisabled(config, "patterns", name, false);
+                        setDisabled(config, "patterns", entered, wasDisabled);
+                        name = entered;
+                        edit();
+                    }),
+                );
         }
         if (inherited && origin) {
             const inheritedScope = pattern ? "patterns" : "providers";
             const inheritedName = pattern || origin;
             const paused = isDisabled(config, inheritedScope, inheritedName);
-            items.push(hint(`${pattern ? `Pattern ${pattern}` : `${origin} default`}${paused ? " (disabled)" : ""}: ${inherited.join(" → ")}`),
-                hint(`An agent rule replaces this entire inherited chain for ${name}.`));
-            if (!overriding) items.push(button("override", pattern ? "Override model pattern" : "Override provider default", () => {
-                overriding = true;
-                changed.Fire();
-            }));
+            items.push(
+                hint(
+                    `${pattern ? `Pattern ${pattern}` : `${origin} default`}${paused ? " (disabled)" : ""}: ${inherited.join(" → ")}`,
+                ),
+                hint(`An agent rule replaces this entire inherited chain for ${name}.`),
+            );
+            if (!overriding)
+                items.push(
+                    button("override", pattern ? "Override model pattern" : "Override provider default", () => {
+                        overriding = true;
+                        changed.Fire();
+                    }),
+                );
         }
         if (scope === "agents" && !storedChain.length && chain.length && !inherited) {
             const copies = new Map<string, string[]>();
@@ -315,41 +427,79 @@ export default plugin.defineWindow((ctx) => {
                 const copied = copyBackups(state, entries, [name]).agents[name];
                 if (copied) copies.set(source, copied);
             }
-            if (copies.size) items.push(select("copy-source", "Copy backups from…", "",
-                [...copies].map(([value, refs]) => ({ value, label: `${value} · ${refs.slice(1).join(" → ")}` })),
-                (value) => { const refs = copies.get(value); if (refs) setChain(refs); }));
+            if (copies.size)
+                items.push(
+                    select(
+                        "copy-source",
+                        "Copy backups from…",
+                        "",
+                        [...copies].map(([value, refs]) => ({
+                            value,
+                            label: `${value} · ${refs.slice(1).join(" → ")}`,
+                        })),
+                        (value) => {
+                            const refs = copies.get(value);
+                            if (refs) setChain(refs);
+                        },
+                    ),
+                );
         } else if (scope === "agents" && storedChain.length > 1 && !isDisabled(config, scope, name)) {
-            items.push(button("apply", "Apply backups to other agents", async () => {
-                if (!state) return;
-                const draft = state;
-                const version = changed.Version();
-                try {
-                    const copies = await selectCopies(draft, storedChain, guide);
-                    if (!copies || state !== draft || current() !== server || !Server.CanWrite() || changed.Version() !== version) return;
-                    Object.assign(config.agents, copies);
-                    edit();
-                    Toast.Info(`Added backups to draft: ${Object.keys(copies).join(", ")}`);
-                } catch (e) {
-                    Toast.Error(e instanceof Error ? e.message : unavailable);
-                }
-            }));
+            items.push(
+                button("apply", "Apply backups to other agents", async () => {
+                    if (!state) return;
+                    const draft = state;
+                    const version = changed.Version();
+                    try {
+                        const copies = await selectCopies(draft, storedChain, guide);
+                        if (
+                            !copies ||
+                            state !== draft ||
+                            current() !== server ||
+                            !Server.CanWrite() ||
+                            changed.Version() !== version
+                        )
+                            return;
+                        Object.assign(config.agents, copies);
+                        edit();
+                        Toast.Info(`Added backups to draft: ${Object.keys(copies).join(", ")}`);
+                    } catch (e) {
+                        Toast.Error(e instanceof Error ? e.message : unavailable);
+                    }
+                }),
+            );
         }
         if (storedChain.length) {
             const paused = isDisabled(config, scope, name);
-            items.push(row("rule-state", [
-                hint(paused ? (scope === "agents" ? "Automatic routing is paused, including provider defaults." :
-                    "Automatic routing is paused for this rule.") : "Automatic routing is enabled."),
-                button("toggle-rule", paused ? "Enable rule" : "Disable rule", () => {
-                    setDisabled(config, scope, name, !paused);
-                    edit();
-                }),
-            ]));
+            items.push(
+                row("rule-state", [
+                    hint(
+                        paused
+                            ? scope === "agents"
+                                ? "Automatic routing is paused, including provider defaults."
+                                : "Automatic routing is paused for this rule."
+                            : "Automatic routing is enabled.",
+                    ),
+                    button("toggle-rule", paused ? "Enable rule" : "Disable rule", () => {
+                        setDisabled(config, scope, name, !paused);
+                        edit();
+                    }),
+                ]),
+            );
         }
-        if (!storedChain.length && !inherited) items.push(hint(scope === "agents" ? "No agent rule. Provider defaults apply." :
-            scope === "patterns" ? "No backup rule for this pattern." : "No automatic fallback for this provider."));
+        if (!storedChain.length && !inherited)
+            items.push(
+                hint(
+                    scope === "agents"
+                        ? "No agent rule. Provider defaults apply."
+                        : scope === "patterns"
+                          ? "No backup rule for this pattern."
+                          : "No automatic fallback for this provider.",
+                ),
+            );
         for (const warning of diagnostics(chain, state.models)) items.push(hint(warning));
         const byModel = new Map(state.models.map((m) => [`${m.providerID}/${m.id}`, m]));
-        if (!storedChain.length && chain.length) items.push(hint(`${inherited ? "Agent primary" : "Current primary"}: ${chain[0]}`));
+        if (!storedChain.length && chain.length)
+            items.push(hint(`${inherited ? "Agent primary" : "Current primary"}: ${chain[0]}`));
         for (let i = 0; i < storedChain.length; i++) {
             const ref = chain[i];
             const entry = byModel.get(base(ref));
@@ -360,58 +510,108 @@ export default plugin.defineWindow((ctx) => {
                 button("remove-" + i, "Remove", () => setChain(chain.filter((_, n) => n !== i))),
             ];
             if (entry && (entry.variants.length || effort)) {
-                actions.unshift(select("variant-" + i, "Variant", effort || "default", [
-                    { label: "Default variant", value: "default" },
-                    ...entry.variants.filter((v) => v !== "default"),
-                ], (value) => {
-                    const copy = chain.slice();
-                    copy[i] = base(ref) + (value === "default" ? "" : "#" + value);
-                    setChain(copy);
-                }));
+                actions.unshift(
+                    select(
+                        "variant-" + i,
+                        "Variant",
+                        effort || "default",
+                        [
+                            { label: "Default variant", value: "default" },
+                            ...entry.variants.filter((v) => v !== "default"),
+                        ],
+                        (value) => {
+                            const copy = chain.slice();
+                            copy[i] = base(ref) + (value === "default" ? "" : "#" + value);
+                            setChain(copy);
+                        },
+                    ),
+                );
             }
-            items.push(ui.frame({ key: "step-" + i, w: "full", pad: 10, radius: 8, fill: "surface-1", gap: 6 }, [
-                hint(scope === "patterns" ? `Backup ${i + 1}` : i === 0 ? "Primary" : `Fallback ${i}`),
-                ui.text(ref, { weight: "semibold", wrap: true }),
-                row("actions", actions),
-            ]));
+            items.push(
+                ui.frame({ key: "step-" + i, w: "full", pad: 10, radius: 8, fill: "surface-1", gap: 6 }, [
+                    hint(scope === "patterns" ? `Backup ${i + 1}` : i === 0 ? "Primary" : `Fallback ${i}`),
+                    ui.text(ref, { weight: "semibold", wrap: true }),
+                    row("actions", actions),
+                ]),
+            );
         }
         const providers = [...new Set(state.models.map((m) => m.providerID))].sort();
-        const options = state.models.filter((m) => m.providerID === provider).map((m) => m.id).sort();
+        const options = state.models
+            .filter((m) => m.providerID === provider)
+            .map((m) => m.id)
+            .sort();
         const chosen = byModel.get(`${provider}/${model}`);
         const duplicate = chain.some((entry) => base(entry) === `${provider}/${model}`);
         const canAdd = name && (!inherited || overriding);
-        if (canAdd) items.push(
-            ui.text(scope === "patterns" || chain.length ? "Add backup" : "Choose primary", { weight: "semibold" }),
-            row("pick", [
-                select("provider", "Provider", provider, providers, (value) => { provider = value; model = variant = ""; }),
-                select("model", "Model", model, options, (value) => { model = value; variant = ""; }),
-                select("variant", "Variant", variant, [
-                    { label: "Default variant", value: "" }, ...(chosen ? chosen.variants.filter((v) => v !== "default") : []),
-                ], (value) => { variant = value; }),
-                button("add", "Add", () => {
-                    setChain([...chain, `${provider}/${model}${variant ? "#" + variant : ""}`]);
-                    model = variant = "";
-                }, !name || !chosen || duplicate || chain.length >= 16),
-            ]),
-            hint(duplicate ? "This model is already in the chain." : "Each listed provider can receive conversation context and may charge for usage."),
-        );
+        if (canAdd)
+            items.push(
+                ui.text(scope === "patterns" || chain.length ? "Add backup" : "Choose primary", { weight: "semibold" }),
+                row("pick", [
+                    select("provider", "Provider", provider, providers, (value) => {
+                        provider = value;
+                        model = variant = "";
+                    }),
+                    select("model", "Model", model, options, (value) => {
+                        model = value;
+                        variant = "";
+                    }),
+                    select(
+                        "variant",
+                        "Variant",
+                        variant,
+                        [
+                            { label: "Default variant", value: "" },
+                            ...(chosen ? chosen.variants.filter((v) => v !== "default") : []),
+                        ],
+                        (value) => {
+                            variant = value;
+                        },
+                    ),
+                    button(
+                        "add",
+                        "Add",
+                        () => {
+                            setChain([...chain, `${provider}/${model}${variant ? "#" + variant : ""}`]);
+                            model = variant = "";
+                        },
+                        !name || !chosen || duplicate || chain.length >= 16,
+                    ),
+                ]),
+                hint(
+                    duplicate
+                        ? "This model is already in the chain."
+                        : "Each listed provider can receive conversation context and may charge for usage.",
+                ),
+            );
         if (canAdd && (scope === "patterns" || chain.length)) {
-            items.push(button("snapshot-pattern", "Add backups by pattern", async () => {
-                const entered = (await Dialog.PromptAsync({ title: "Match backups", placeholder: "*/*free" }))?.trim();
-                if (!entered || !state || !stillEditing()) return;
-                const remaining = state.models.filter((m) => !chain.some((ref) => base(ref) === `${m.providerID}/${m.id}`));
-                try {
-                    const refs = await snapshotModels(guide, entered, remaining, 16 - chain.length);
-                    if (!refs.length || !stillEditing()) return;
-                    const approved = await Dialog.ConfirmAsync({
-                        title: `Add backups for ${name}?`, confirmLabel: "Add to draft",
-                        body: `Only these exact models will be added:\n${refs.join("\n")}\nProviders may receive context and charge for usage.`,
-                    });
-                    if (approved && stillEditing()) setChain([...chain, ...refs]);
-                } catch (e) {
-                    Toast.Error(e instanceof Error ? e.message : unavailable);
-                }
-            }, chain.length >= 16));
+            items.push(
+                button(
+                    "snapshot-pattern",
+                    "Add backups by pattern",
+                    async () => {
+                        const entered = (
+                            await Dialog.PromptAsync({ title: "Match backups", placeholder: "*/*free" })
+                        )?.trim();
+                        if (!entered || !state || !stillEditing()) return;
+                        const remaining = state.models.filter(
+                            (m) => !chain.some((ref) => base(ref) === `${m.providerID}/${m.id}`),
+                        );
+                        try {
+                            const refs = await snapshotModels(guide, entered, remaining, 16 - chain.length);
+                            if (!refs.length || !stillEditing()) return;
+                            const approved = await Dialog.ConfirmAsync({
+                                title: `Add backups for ${name}?`,
+                                confirmLabel: "Add to draft",
+                                body: `Only these exact models will be added:\n${refs.join("\n")}\nProviders may receive context and charge for usage.`,
+                            });
+                            if (approved && stillEditing()) setChain([...chain, ...refs]);
+                        } catch (e) {
+                            Toast.Error(e instanceof Error ? e.message : unavailable);
+                        }
+                    },
+                    chain.length >= 16,
+                ),
+            );
         }
         items.push(
             row("general", [
@@ -423,8 +623,17 @@ export default plugin.defineWindow((ctx) => {
     }
 
     ctx.AddSettingsPage({
-        id, title, icon: "server", description: "Model priorities and automatic recovery",
-        entries: [{ id: "fallback-cooldown", title: "Model fallback chains", keywords: "agent provider model variant cooldown retry" }],
+        id,
+        title,
+        icon: "server",
+        description: "Model priorities and automatic recovery",
+        entries: [
+            {
+                id: "fallback-cooldown",
+                title: "Model fallback chains",
+                keywords: "agent provider model variant cooldown retry",
+            },
+        ],
         render(v) {
             const active = current();
             if (active !== server && !dirty) {

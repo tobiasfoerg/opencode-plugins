@@ -35,7 +35,8 @@ const server = host<Pending, Action, Reply, null>({
                 try {
                     scheduled = format((await fresh.request("s")).model);
                 } catch (error) {
-                    if (!(error instanceof Error && error.message.startsWith("Fallback selection changed."))) throw error;
+                    if (!(error instanceof Error && error.message.startsWith("Fallback selection changed.")))
+                        throw error;
                 }
             }
             const next = await fresh.prompt("s", "general");
@@ -50,9 +51,17 @@ export default test<Action, undefined, { server: typeof server }>({
     id: "fallback-reload",
     hosts: { server },
     maxSteps: 1,
-    choices: () => (["remove", "disable"] as const).flatMap(op => [false, true].flatMap(interrupt =>
-        [null, paths.explore[1], paths.simple[1], paths.general[1]].map(pin => choice<Action>({ op, interrupt, pin })))),
-    act: (w, action) => { w.hosts.server.send(action); },
+    choices: () =>
+        (["remove", "disable"] as const).flatMap((op) =>
+            [false, true].flatMap((interrupt) =>
+                [null, paths.explore[1], paths.simple[1], paths.general[1]].map((pin) =>
+                    choice<Action>({ op, interrupt, pin }),
+                ),
+            ),
+        ),
+    act: (w, action) => {
+        w.hosts.server.send(action);
+    },
     reply(_, { action }, result) {
         expect(result, "reload-honors-current-selection").toEqual({
             scheduled: action.interrupt ? null : action.pin,

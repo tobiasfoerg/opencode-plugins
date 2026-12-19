@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vite-plus/test";
 import { format, parseRef } from "../plugins/fallback/chains.ts";
 import { openServer, paths } from "./plugin-host.ts";
 import { pending } from "./pending-retry.ts";
@@ -14,7 +14,9 @@ test("a replacement and cooldown saved from another project during lookup apply 
         config.agents.general = [paths.general[0], paths.simple[1]];
         config.cooldownSeconds = 120;
         let saved;
-        app.before.list = async () => { saved = await editor.rpc.save({ config, revision }); };
+        app.before.list = async () => {
+            saved = await editor.rpc.save({ config, revision });
+        };
         const retry = await app.fail(request);
         assert.deepEqual(saved.config, config, saved.error);
         assert.equal(retry, true);
@@ -29,12 +31,12 @@ test("a replacement and cooldown saved from another project during lookup apply 
 
 test("a save waits for an in-progress switch and route write, independent retries can overlap", async () => {
     const writes = [];
-    const data = new class extends Map {
+    const data = new (class extends Map {
         set(key, value) {
             writes.push(value.pending ? `prepare:${key}` : key);
             return super.set(key, value);
         }
-    }();
+    })();
     const app = await openServer(data);
     const editor = await openServer(data);
     const started = Promise.withResolvers();
@@ -44,7 +46,7 @@ test("a save waits for an in-progress switch and route write, independent retrie
         const second = await app.prompt("two", "explore");
         const { config, revision } = structuredClone(await editor.rpc.read());
         config.agents.general = [paths.general[0]];
-        app.before.switchModel = async id => {
+        app.before.switchModel = async (id) => {
             if (id !== "one") return;
             started.resolve();
             await release.promise;
@@ -54,7 +56,7 @@ test("a save waits for an in-progress switch and route write, independent retrie
         assert.equal(await app.fail(second), true);
         const saving = editor.rpc.save({ config, revision });
         // Let all unblocked in-memory operations finish before releasing the switch.
-        await new Promise(resolve => setImmediate(resolve));
+        await new Promise((resolve) => setImmediate(resolve));
         release.resolve();
         assert.equal(await switching, true);
         const saved = await saving;
@@ -73,7 +75,9 @@ test("a manual variant change during lookup wins and keeps its native retry poli
     try {
         const first = await app.prompt("s", "general");
         const manual = parseRef(paths.explore[0]);
-        app.before.list = async () => { app.sessions.s.model = manual; };
+        app.before.list = async () => {
+            app.sessions.s.model = manual;
+        };
         assert.equal(await app.fail(first), null);
         assert.deepEqual(app.sessions.s.model, manual);
         const { config, revision } = structuredClone(await app.rpc.read());
@@ -88,12 +92,14 @@ test("a manual variant change during lookup wins and keeps its native retry poli
 });
 
 test("a failed preparation vetoes a native retry before the session switches", async () => {
-    const app = await openServer(new class extends Map {
-        set(key, value) {
-            if (value.pending) throw new Error("Injected preparation failure");
-            return super.set(key, value);
-        }
-    }());
+    const app = await openServer(
+        new (class extends Map {
+            set(key, value) {
+                if (value.pending) throw new Error("Injected preparation failure");
+                return super.set(key, value);
+            }
+        })(),
+    );
     try {
         const request = await app.prompt("s", "general");
         assert.equal(await app.fail(request, { retry: true, delay: 500 }), false);
@@ -112,7 +118,7 @@ test("a delayed model-selected event restores a manual pin displaced inside swit
             delete app.before.switchModel;
             app.sessions.s.model = manual;
         };
-        app.before.confirmation = publish => {
+        app.before.confirmation = (publish) => {
             delete app.before.confirmation;
             setImmediate(publish);
         };
@@ -172,7 +178,7 @@ for (const timing of ["late event", "failed recovery write"]) {
             fresh.sessions.s = structuredClone(app.sessions.s);
             await assert.rejects(fresh.request("s"), /Fallback selection changed/);
             if (timing === "late event") {
-                fresh.before.confirmation = publish => {
+                fresh.before.confirmation = (publish) => {
                     delete fresh.before.confirmation;
                     fresh.before.list = publish;
                 };

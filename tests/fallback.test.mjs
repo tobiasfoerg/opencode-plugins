@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { test, vi } from "vite-plus/test";
 import { configStore } from "../plugins/fallback/config.ts";
 import { copyBackups, diagnostics, setDisabled, setupChain, statusLines } from "../plugins/fallback/gui/setup.ts";
 import {
-    available, catalog, chainFor, fallback, format, parseRef, recover, temporary, validate,
+    available,
+    catalog,
+    chainFor,
+    fallback,
+    format,
+    parseRef,
+    recover,
+    temporary,
+    validate,
 } from "../plugins/fallback/chains.ts";
 import { suggestions, validRef, visibleAgents } from "../plugins/fallback/gui/suggestions.ts";
 
@@ -28,10 +35,17 @@ test("exact references, bounds and agent precedence", () => {
         assert.throws(() => parseRef(ref));
     }
     for (const input of [
-        null, { typo: true }, { cooldownSeconds: 0 }, { cooldownSeconds: 86401 }, { cooldownSeconds: 1.1 },
-        { agents: { "*": chain } }, { agents: { build: [] } }, { providers: { a: ["a/one", "a/one#fast"] } },
+        null,
+        { typo: true },
+        { cooldownSeconds: 0 },
+        { cooldownSeconds: 86401 },
+        { cooldownSeconds: 1.1 },
+        { agents: { "*": chain } },
+        { agents: { build: [] } },
+        { providers: { a: ["a/one", "a/one#fast"] } },
         { agents: { build: Array.from({ length: 17 }, (_, i) => `a/${i}`) } },
-    ]) assert.throws(() => validate(input));
+    ])
+        assert.throws(() => validate(input));
 });
 
 test("disabled rules keep their entries, shadow provider defaults and validate their targets", () => {
@@ -54,13 +68,29 @@ test("disabled rules keep their entries, shadow provider defaults and validate t
 test("diagnostics identify missing models, variants and entries beyond the retry budget", () => {
     assert.deepEqual(diagnostics(["a/one#fast", "b/two#default"], models), []);
     const warnings = diagnostics(["a/one#unknown", "c/three"], models);
-    assert.deepEqual(warnings, ["Unsupported variant: a/one#unknown", "Unavailable model: c/three", "No usable model in this chain."]);
+    assert.deepEqual(warnings, [
+        "Unsupported variant: a/one#unknown",
+        "Unavailable model: c/three",
+        "No usable model in this chain.",
+    ]);
     const long = Array.from({ length: 12 }, (_, i) => ({ providerID: "a", id: String(i), variants: [] }));
-    const issues = diagnostics(long.map((m) => `a/${m.id}`), long);
+    const issues = diagnostics(
+        long.map((m) => `a/${m.id}`),
+        long,
+    );
     assert.match(issues[0], /11 attempts: a\/11/);
     assert.match(issues[1], /10 retries/);
-    const lines = statusLines({ rule: "agent:helper", disabled: true, chain, cooldowns: {}, diagnostics: warnings,
-        lastFailure: { model: "a/one", reason: "HTTP 429", at: 1000 } }, 4000);
+    const lines = statusLines(
+        {
+            rule: "agent:helper",
+            disabled: true,
+            chain,
+            cooldowns: {},
+            diagnostics: warnings,
+            lastFailure: { model: "a/one", reason: "HTTP 429", at: 1000 },
+        },
+        4000,
+    );
     assert.match(lines.join("\n"), /agent:helper \(disabled\)/);
     assert.match(lines.join("\n"), /HTTP 429 · 3s ago/);
     assert(lines.includes(warnings[0]));
@@ -85,7 +115,8 @@ test("skip disabled, non-chat, absent and unsupported variants; never loop or ad
 });
 
 test("cooldowns respect the longer delay and cap untrusted provider hints at one day", () => {
-    const delay = (retryAfterMs) => fallback(chain, models, parseRef("a/one"), undefined, 0, 60, { retryAfterMs }).failed["a/one"];
+    const delay = (retryAfterMs) =>
+        fallback(chain, models, parseRef("a/one"), undefined, 0, 60, { retryAfterMs }).failed["a/one"];
     assert.equal(delay(1000), 60000);
     assert.equal(delay(90000), 90000);
     assert.equal(delay(Number.MAX_SAFE_INTEGER), 86400000);
@@ -93,20 +124,30 @@ test("cooldowns respect the longer delay and cap untrusted provider hints at one
 
 test("workspace limits cool down the provider's configured entries; model limits only affect one", () => {
     const list = [...models, { providerID: "a", id: "another", variants: [] }];
-    const tryNext = (error) => fallback(["a/one", "a/another", "b/two"], list, parseRef("a/one"), undefined, 0, 60, error);
+    const tryNext = (error) =>
+        fallback(["a/one", "a/another", "b/two"], list, parseRef("a/one"), undefined, 0, 60, error);
     const metadata = { coverage: "all", resetsAt: new Date(120000).toISOString() };
     const google = { error: { details: [{ reason: "BudgetLimitError", metadata }] } };
     const workspace = tryNext({ type: "provider.budget-limit", response: { body: JSON.stringify(google) } });
     assert.equal(workspace.target, "b/two");
     assert.deepEqual(workspace.failed, { "a/one": 120000, "a/another": 120000 });
     const model = { error: { type: "BudgetLimitError" }, metadata: { ...metadata, coverage: "models" } };
-    assert.equal(tryNext({ type: "provider.model-budget-limit", response: { body: JSON.stringify(model) } }).target, "a/another");
+    assert.equal(
+        tryNext({ type: "provider.model-budget-limit", response: { body: JSON.stringify(model) } }).target,
+        "a/another",
+    );
     assert.equal(tryNext({ response: { body: "{BudgetLimitError" } }).failed["a/one"], 60000);
 });
 
 test("classify retryable provider failures conservatively", () => {
     for (const status of [402, 429, 500, 503, 529]) assert(temporary({ status }));
-    for (const message of ["overloaded", "quota exceeded", "insufficient credits", "usage_limit", "too many requests"]) {
+    for (const message of [
+        "overloaded",
+        "quota exceeded",
+        "insufficient credits",
+        "usage_limit",
+        "too many requests",
+    ]) {
         assert(temporary({ message }));
     }
     for (const status of [400, 401, 403, 404, 422]) assert(!temporary({ status, message: "quota" }));
@@ -119,8 +160,12 @@ test("classify retryable provider failures conservatively", () => {
 test("native storage uses options until first save, protects revisions and leaves routes untouched", async () => {
     const values = new Map([["route/s", { agent: "helper" }]]);
     const storage = {
-        async get(key) { return structuredClone(values.get(key)); },
-        async set(key, value) { values.set(key, structuredClone(value)); },
+        async get(key) {
+            return structuredClone(values.get(key));
+        },
+        async set(key, value) {
+            values.set(key, structuredClone(value));
+        },
     };
     const options = { cooldownSeconds: 90 };
     const a = configStore({ storage, options });
@@ -132,7 +177,10 @@ test("native storage uses options until first save, protects revisions and leave
         a.saveConfig({ revision: initial.revision, config }),
         b.saveConfig({ revision: initial.revision, config: validate({ cooldownSeconds: 2 }) }),
     ]);
-    assert.deepEqual(saves.map((s) => s.status), ["fulfilled", "rejected"]);
+    assert.deepEqual(
+        saves.map((s) => s.status),
+        ["fulfilled", "rejected"],
+    );
     assert.match(saves[1].reason.message, /Reload/);
     const restored = await configStore({ storage, options: {} }).readConfig();
     assert.deepEqual(restored.config, config);
@@ -155,24 +203,24 @@ test("setup cancels at any step, requires two distinct models and protects exist
         assert.equal(await setupChain(settings, "build", { select: next, confirm: next }), undefined);
     }
     assert.deepEqual(settings, before);
-    assert.equal(await setupChain(settings, "helper", { select: (_, options) => {
-        assert(!options.some((o) => o.value === "agents:helper"));
-        return "agents:helper";
-    } }), undefined);
+    assert.equal(
+        await setupChain(settings, "helper", {
+            select: (_, options) => {
+                assert(!options.some((o) => o.value === "agents:helper"));
+                return "agents:helper";
+            },
+        }),
+        undefined,
+    );
     await assert.rejects(setupChain({ ...settings, models: [models[0]] }, "build", {}), /at least two/);
 });
 
+// The host provides both identity helpers at load time.
+vi.mock("@opencode/plugin/tui", () => ({ Plugin: { define: (value) => value } }));
+vi.mock("@opencode/plugin/rpc", () => ({ Rpc: { define: (value) => value } }));
+
 test("TUI palette uses the routed location and asks before saving an edited chain", async () => {
-    // The host provides both identity helpers at load time.
-    const hooks = registerHooks({
-        resolve(name, context, next) {
-            if (["@opencode/plugin/tui", "@opencode/plugin/rpc"].includes(name)) {
-                return { shortCircuit: true, url: "data:text/javascript,export const Plugin={define:x=>x},Rpc=Plugin" };
-            }
-            return next(name, context);
-        },
-    });
-    const { default: tui } = await import("../plugins/fallback/tui.ts").finally(() => hooks.deregister());
+    const { default: tui } = await import("../plugins/fallback/tui.ts");
     const answers = ["agents:helper", "1", "remove", "done"];
     let confirmed = false;
     let saved;
@@ -181,10 +229,14 @@ test("TUI palette uses the routed location and asks before saving an edited chai
     const notify = {};
     let toast;
     const client = {
-        events: { on(event, handler) {
-            notify[event] = handler;
-            return () => { delete notify[event]; };
-        } },
+        events: {
+            on(event, handler) {
+                notify[event] = handler;
+                return () => {
+                    delete notify[event];
+                };
+            },
+        },
         async reset(input, options) {
             assert.equal(input.sessionID, "s");
             assert.equal(options.location.directory, "/project");
@@ -195,25 +247,52 @@ test("TUI palette uses the routed location and asks before saving an edited chai
             assert.deepEqual(options.location, { directory: "/project" });
             return { selected: "a/one", chain, cooldowns: {} };
         },
-        async read() { return { config: structuredClone(config), models, agents: ["helper"], revision: "v1" }; },
-        async save(input) { saved = input; return {}; },
+        async read() {
+            return { config: structuredClone(config), models, agents: ["helper"], revision: "v1" };
+        },
+        async save(input) {
+            saved = input;
+            return {};
+        },
     };
     const cleanup = tui.setup({
-        keymap: { layer(fn) { commands = fn().commands; } },
-        client: { rpc(spec) { assert.equal(spec.id, "fallback"); return client; } },
+        keymap: {
+            layer(fn) {
+                commands = fn().commands;
+            },
+        },
+        client: {
+            rpc(spec) {
+                assert.equal(spec.id, "fallback");
+                return client;
+            },
+        },
         data: { session: { get: () => ({ agent: "helper", location: { directory: "/project" } }) } },
         ui: {
             router: { current: () => ({ type: "session", sessionID: "s" }) },
-            toast: { show(value) { toast = value; } },
+            toast: {
+                show(value) {
+                    toast = value;
+                },
+            },
             dialog: {
                 select: ({ options }) => {
                     const answer = answers.shift();
-                    if (answer !== undefined) assert(options.some((o) => o.value === answer), `missing option: ${answer}`);
+                    if (answer !== undefined)
+                        assert(
+                            options.some((o) => o.value === answer),
+                            `missing option: ${answer}`,
+                        );
                     return answer;
                 },
-                prompt: ({ title }) => { assert.match(title, /Cooldown/); return "120"; },
+                prompt: ({ title }) => {
+                    assert.match(title, /Cooldown/);
+                    return "120";
+                },
                 confirm: () => confirmed,
-                alert: (value) => { message = value.message; },
+                alert: (value) => {
+                    message = value.message;
+                },
             },
         },
     });
@@ -270,8 +349,11 @@ test("suggestions use exact available refs and omit configured, default-covered 
         models: [...models, { providerID: "a", id: "third", variants: ["precise"] }],
         agents: ["ready", "new", "defaulted", "disabled", "hidden", "title"],
         agentModels: {
-            ready: "a/one#fast", new: "a/one#fast", defaulted: "c/three",
-            disabled: "b/two", hidden: "a/third#precise",
+            ready: "a/one#fast",
+            new: "a/one#fast",
+            defaulted: "c/three",
+            disabled: "b/two",
+            hidden: "a/third#precise",
         },
         hiddenAgents: ["hidden"],
     };
@@ -279,9 +361,14 @@ test("suggestions use exact available refs and omit configured, default-covered 
     assert.equal(validRef("a/third#precise", settings.models), true);
     assert.equal(validRef("a/third#unknown", settings.models), false);
     const result = suggestions(settings);
-    assert.deepEqual(result.map(({ name }) => name), ["new"]);
+    assert.deepEqual(
+        result.map(({ name }) => name),
+        ["new"],
+    );
     assert.deepEqual(result[0], {
-        name: "new", primary: "a/one#fast", backups: ["b/two"],
+        name: "new",
+        primary: "a/one#fast",
+        backups: ["b/two"],
         reason: "Backup used by ready · different provider",
     });
 });
@@ -298,15 +385,29 @@ test("suggestions retain empty backup recommendations and restrict free primarie
         agentModels: { freeAgent: "x/main:free", paidAgent: "x/paid" },
     };
     const result = suggestions(settings);
-    assert.deepEqual(result.map(({ backups }) => backups), [["y/backup:free"], ["y/backup:free"]]);
-    const alone = { ...settings, config: validate({ agents: {}, providers: {} }), agents: ["freeAgent"], agentModels: { freeAgent: "x/main:free" }, models: settings.models.slice(0, 1) };
+    assert.deepEqual(
+        result.map(({ backups }) => backups),
+        [["y/backup:free"], ["y/backup:free"]],
+    );
+    const alone = {
+        ...settings,
+        config: validate({ agents: {}, providers: {} }),
+        agents: ["freeAgent"],
+        agentModels: { freeAgent: "x/main:free" },
+        models: settings.models.slice(0, 1),
+    };
     assert.deepEqual(suggestions(alone)[0].backups, []);
 });
 
 test("bulk setup reviews once, prioritizes a matching primary across variants and preserves existing settings", async () => {
     const settings = {
-        config: validate({ agents: { other: ["a/other", "c/other/manual"], ready: ["a/one", "b/two"] }, cooldownSeconds: 127 }),
-        revision: "r1", agents: ["build", "helper", "ready", "plan", "title"], models,
+        config: validate({
+            agents: { other: ["a/other", "c/other/manual"], ready: ["a/one", "b/two"] },
+            cooldownSeconds: 127,
+        }),
+        revision: "r1",
+        agents: ["build", "helper", "ready", "plan", "title"],
+        models,
         agentModels: { build: "a/one#fast", helper: "a/one", ready: "a/one", plan: "b/two" },
     };
     const before = structuredClone(settings);
@@ -331,9 +432,13 @@ test("bulk setup reviews once, prioritizes a matching primary across variants an
     const result = await setupChain(settings, "build", guide);
     assert.deepEqual(calls, ["select", "review"]);
     assert.equal(result.count, 2);
-    assert.deepEqual(result.input, { revision: "r1", config: {
-        ...settings.config, agents: { ...settings.config.agents, build: ["a/one#fast", "b/two"], helper: ["a/one", "b/two"] },
-    } });
+    assert.deepEqual(result.input, {
+        revision: "r1",
+        config: {
+            ...settings.config,
+            agents: { ...settings.config.agents, build: ["a/one#fast", "b/two"], helper: ["a/one", "b/two"] },
+        },
+    });
     assert.deepEqual(settings, before);
     assert.equal(await setupChain(settings, "build", { ...guide, confirm: async () => false }), undefined);
     assert.deepEqual(settings, before);
@@ -343,18 +448,38 @@ test("free suffix, provider limits and disabled defaults constrain suggestions; 
     const settings = {
         config: validate({ providers: { c: ["b/two"] }, disabled: { providers: ["c"] }, agents: { ready: ["b/two"] } }),
         agents: ["ready", "demo", "build", "plan", "helper", "title"],
-        agentModels: { ready: "b/two", demo: "a/demo-free#high", build: "a/one#fast", plan: "c/other/manual", helper: "b/two" },
-        models: [...models, { providerID: "a", id: "demo-free", variants: ["high"] }, { providerID: "a", id: "also-free", variants: [] }],
+        agentModels: {
+            ready: "b/two",
+            demo: "a/demo-free#high",
+            build: "a/one#fast",
+            plan: "c/other/manual",
+            helper: "b/two",
+        },
+        models: [
+            ...models,
+            { providerID: "a", id: "demo-free", variants: ["high"] },
+            { providerID: "a", id: "also-free", variants: [] },
+        ],
     };
     const proposals = suggestions(settings);
-    assert.deepEqual(proposals.map((s) => s.name), ["demo", "build", "helper"]);
+    assert.deepEqual(
+        proposals.map((s) => s.name),
+        ["demo", "build", "helper"],
+    );
     assert.deepEqual(proposals[0].backups, ["a/also-free"]);
     assert.deepEqual(proposals[1].backups, ["b/two"]);
-    assert.deepEqual(copyBackups(settings, ["c/other/manual", "a/one", "b/two", "z/missing"],
-        ["build", "helper", "ready", "plan", "absent", "title", "demo"]), {
-        agents: { build: ["a/one#fast", "b/two"], helper: ["b/two", "a/one"] },
-        skipped: ["ready", "plan", "absent", "title", "demo"],
+    assert.deepEqual(
+        copyBackups(
+            settings,
+            ["c/other/manual", "a/one", "b/two", "z/missing"],
+            ["build", "helper", "ready", "plan", "absent", "title", "demo"],
+        ),
+        {
+            agents: { build: ["a/one#fast", "b/two"], helper: ["b/two", "a/one"] },
+            skipped: ["ready", "plan", "absent", "title", "demo"],
+        },
+    );
+    assert.deepEqual(copyBackups(settings, ["b/two", "a/one", "a/also-free"], ["demo"]).agents, {
+        demo: ["a/demo-free#high", "a/also-free"],
     });
-    assert.deepEqual(copyBackups(settings, ["b/two", "a/one", "a/also-free"], ["demo"]).agents,
-        { demo: ["a/demo-free#high", "a/also-free"] });
 });

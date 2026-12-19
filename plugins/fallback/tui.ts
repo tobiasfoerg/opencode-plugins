@@ -15,7 +15,7 @@ export default Plugin.define({
             const session = sessionID ? ctx.data.session.get(sessionID) : undefined;
             const location = session?.location || ctx.location || ctx.data.location.default();
             async function call<K extends keyof Methods>(method: K, input: Methods[K]["input"]) {
-                const result = await client[method](input, { location }) as Result<Methods[K]["output"]>;
+                const result = (await client[method](input, { location })) as Result<Methods[K]["output"]>;
                 if ("error" in result) throw new Error(result.error);
                 return result;
             }
@@ -29,7 +29,10 @@ export default Plugin.define({
                 if (action === "reset") {
                     if (!sessionID) throw new Error("Open a session before resetting its model.");
                     const result = await call("reset", { sessionID });
-                    return await dialog.alert({ title: "Fallback", message: `Restored ${result.selected || "the preferred model"}.` });
+                    return await dialog.alert({
+                        title: "Fallback",
+                        message: `Restored ${result.selected || "the preferred model"}.`,
+                    });
                 }
                 if (!sessionID) {
                     const { config } = await call("read", {});
@@ -38,7 +41,10 @@ export default Plugin.define({
                 const status = await call("status", { sessionID });
                 await dialog.alert({ title: "Fallback", message: statusLines(status, Date.now()).join("\n") });
             } catch (error) {
-                await dialog.alert({ title: "Fallback", message: error instanceof Error ? error.message : "RPC failed." });
+                await dialog.alert({
+                    title: "Fallback",
+                    message: error instanceof Error ? error.message : "RPC failed.",
+                });
             }
         }
         ctx.keymap.layer(() => ({
@@ -47,7 +53,12 @@ export default Plugin.define({
                 { id: "fallback.show", title: "Fallback: Show active chain", palette: true, run: () => run("show") },
                 { id: "fallback.edit", title: "Fallback: Edit chains", palette: true, run: () => run("edit") },
                 { id: "fallback.init", title: "Fallback: Set up a chain", palette: true, run: () => run("init") },
-                { id: "fallback.reset", title: "Fallback: Reset preferred model", palette: true, run: () => run("reset") },
+                {
+                    id: "fallback.reset",
+                    title: "Fallback: Reset preferred model",
+                    palette: true,
+                    run: () => run("reset"),
+                },
             ],
         }));
         const stopBlocked = client.events.on("blocked", ({ data }) => {
@@ -66,6 +77,9 @@ export default Plugin.define({
                 variant: notice.reason === "Cooldown ended" ? "success" : "info",
             });
         });
-        return () => { stopBlocked(); stopSwitched(); };
+        return () => {
+            stopBlocked();
+            stopSwitched();
+        };
     },
 });

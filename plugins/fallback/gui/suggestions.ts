@@ -45,15 +45,23 @@ export function suggestions(settings: Settings): {
 
     return visibleAgents(settings).flatMap((name) => {
         const primary = agentModels[name];
-        if (!primary || !validRef(primary, models) || Object.hasOwn(config.agents, name) ||
-            applicablePattern(config, primary) || Object.hasOwn(config.providers, provider(primary))) return [];
-        const valid = candidates.filter(({ ref }) => base(ref) !== base(primary) &&
-            (!isFree(primary) || isFree(ref)) && validRef(ref, models));
+        if (
+            !primary ||
+            !validRef(primary, models) ||
+            Object.hasOwn(config.agents, name) ||
+            applicablePattern(config, primary) ||
+            Object.hasOwn(config.providers, provider(primary))
+        )
+            return [];
+        const valid = candidates.filter(
+            ({ ref }) => base(ref) !== base(primary) && (!isFree(primary) || isFree(ref)) && validRef(ref, models),
+        );
         const cross = valid.filter(({ ref }) => provider(ref) !== provider(primary));
         const pool = cross.length ? cross : valid;
         const best = pool.find((entry) => entry.source === base(primary)) || pool[0];
-        const reason = best ? `${best.reason} · ${cross.length ? "different provider" : "same provider"}` :
-            "No eligible backup is currently available.";
+        const reason = best
+            ? `${best.reason} · ${cross.length ? "different provider" : "same provider"}`
+            : "No eligible backup is currently available.";
         return [{ name, primary, backups: best ? [best.ref] : [], reason }];
     });
 }

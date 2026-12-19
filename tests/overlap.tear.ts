@@ -7,7 +7,7 @@ type Action = { op: "removeOpenAI" | "disable"; timing: "before" | "during" };
 async function open() {
     const app = await openServer();
     const initial = await app.prompt("s", "general");
-    if (!initial || !await app.fail(initial)) throw new Error("Missing first retry");
+    if (!initial || !(await app.fail(initial))) throw new Error("Missing first retry");
     const backup = await app.request("s");
     const draft = await app.rpc.read();
     if ("error" in draft) throw new Error(draft.error);
@@ -42,11 +42,14 @@ export default test<Action, undefined, { server: typeof server }>({
     id: "fallback-overlap",
     hosts: { server },
     maxSteps: 1,
-    choices: () => (["removeOpenAI", "disable"] as const).flatMap(op => [
-        choice<Action>({ op, timing: "before" }),
-        choice<Action>({ op, timing: "during" }),
-    ]),
-    act: (w, action) => { w.hosts.server.send(action); },
+    choices: () =>
+        (["removeOpenAI", "disable"] as const).flatMap((op) => [
+            choice<Action>({ op, timing: "before" }),
+            choice<Action>({ op, timing: "during" }),
+        ]),
+    act: (w, action) => {
+        w.hosts.server.send(action);
+    },
     reply(_, __, order) {
         expect(order, "no-retry-after-revocation").toEqual([paths.general[1], "saved"]);
     },

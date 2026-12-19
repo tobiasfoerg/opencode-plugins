@@ -38,7 +38,8 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
         const entry = pending.get(sessionID);
         if (entry?.id !== id) return;
         pending.delete(sessionID);
-        const valid = typeof answer === "string" || (Array.isArray(answer) && answer.every((v) => typeof v === "string"));
+        const valid =
+            typeof answer === "string" || (Array.isArray(answer) && answer.every((v) => typeof v === "string"));
         entry.finish(valid ? answer : undefined);
     }
 
@@ -67,14 +68,27 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
 
     function review(message: string): Extract<Field, { type: "string" }> {
         return {
-            key: "choice", type: "string", required: true, title: "Review changes", description: message,
-            options: [{ value: "cancel", label: "Cancel" }, { value: "save", label: "Save" }],
+            key: "choice",
+            type: "string",
+            required: true,
+            title: "Review changes",
+            description: message,
+            options: [
+                { value: "cancel", label: "Cancel" },
+                { value: "save", label: "Save" },
+            ],
         };
     }
 
     async function approve(sessionID: string, summary: string, signal: AbortSignal) {
         const message = `${summary}\n\nApplies to all projects on this server. Listed providers may receive conversation context and charge for usage.`;
-        const answer = await present(sessionID, "Save Fallback changes proposed by the agent?", review(message), undefined, signal);
+        const answer = await present(
+            sessionID,
+            "Save Fallback changes proposed by the agent?",
+            review(message),
+            undefined,
+            signal,
+        );
         return answer === "save" && !disposed && !signal.aborted;
     }
 
@@ -85,7 +99,9 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
         // Return the command response as soon as the first form is visible.
         // A mobile client may wait for that response before accepting input.
         let ready!: () => void;
-        const opened = new Promise<void>((resolve) => { ready = resolve; });
+        const opened = new Promise<void>((resolve) => {
+            ready = resolve;
+        });
         async function ask(title: string, field: Extract<Field, { type: "multiselect" }>): Promise<string[]>;
         async function ask(title: string, field: Extract<Field, { type: "string" }>): Promise<string>;
         async function ask(title: string, field: Field) {
@@ -94,35 +110,56 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
             return answer;
         }
         const dialog: Dialog = {
-            multi: (title, options, description) => ask(title, {
-                key: "choice", type: "multiselect", title: "Select one or more to review", description,
-                required: true, minItems: 1, options,
-            }),
+            multi: (title, options, description) =>
+                ask(title, {
+                    key: "choice",
+                    type: "multiselect",
+                    title: "Select one or more to review",
+                    description,
+                    required: true,
+                    minItems: 1,
+                    options,
+                }),
             async select({ title, options, current }) {
                 const answer = await ask(title, {
-                    key: "choice", type: "string", required: true, title: "Choose an option",
+                    key: "choice",
+                    type: "string",
+                    required: true,
+                    title: "Choose an option",
                     ...(current !== undefined && { default: current }),
                     options: options.map(({ value, title: label, description }) => ({ value, label, description })),
                 });
                 return options.find((option) => option.value === answer)?.value;
             },
-            prompt: ({ title, value, description }) => ask(title, {
-                key: "choice", type: "string", title: title.startsWith("Cooldown") ? "Seconds" : "Model pattern",
-                description, required: true, ...(value && { default: value }),
-            }),
+            prompt: ({ title, value, description }) =>
+                ask(title, {
+                    key: "choice",
+                    type: "string",
+                    title: title.startsWith("Cooldown") ? "Seconds" : "Model pattern",
+                    description,
+                    required: true,
+                    ...(value && { default: value }),
+                }),
             confirm: async ({ title, message }) => (await ask(title, review(message))) === "save",
         };
-        const show = (message: string) => ask("Fallback", {
-            key: "choice", type: "string", required: true, title: message, description: message,
-            options: [{ value: "done", label: "Done" }],
-        });
+        const show = (message: string) =>
+            ask("Fallback", {
+                key: "choice",
+                type: "string",
+                required: true,
+                title: message,
+                description: message,
+                options: [{ value: "done", label: "Done" }],
+            });
 
         async function run() {
             let action = verb.toLowerCase();
             const status = await actions.status(sessionID);
             if (!action) {
                 action = await ask("Fallback", {
-                    key: "choice", type: "string", required: true,
+                    key: "choice",
+                    type: "string",
+                    required: true,
                     title: `${status.agent || "Session"} · ${status.selected || "Server default"}`,
                     description: statusLines(status, Date.now()).join("\n"),
                     options: [

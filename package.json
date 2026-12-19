@@ -1,19 +1,28 @@
 {
   "name": "opencode-plugins",
   "private": true,
-  "type": "module",
-  "description": "Model fallback chains for OpenCode V2",
+  "description": "Plugins for OpenCode V2",
+  "packageManager": "pnpm@12.5.1",
   "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --no-agent",
+    "verify": "bash scripts/verify.sh",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "lint": "vp lint --deny-warnings",
+    "fmt": "vp fmt",
+    "check": "vp check --deny-warnings",
+    "test": "vp test",
+    "test:tear": "tear test --runs 200",
+    "test:fallback:live": "node tests/live/fallback.mjs"
+  },
   "devDependencies": {
     "@anomaly/tear": "^0.4.0",
+    "@opencode/cli": "2.6.4",
     "@opencode/plugin": "2.6.4",
     "@types/node": "^26.0.0",
-    "typescript": "^6.0.0"
-  },
-  "scripts": {
-    "typecheck": "tsc -p plugins/fallback && tsc -p plugins/fallback/gui && tsc -p tests",
-    "test": "node --test tests/*.test.mjs tests/*.test.cjs",
-    "test:tear": "tear test tests/*.tear.ts --runs 200",
-    "test:fallback:live": "node tests/live/fallback.mjs"
+    "bun": "1.4.5",
+    "typescript": "^6.0.0",
+    "vite-plus": "1.11.0"
   }
 }

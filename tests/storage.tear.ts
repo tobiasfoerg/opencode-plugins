@@ -24,10 +24,18 @@ export default test<Action, undefined, { server: typeof server }>({
     id: "fallback-storage",
     hosts: { server },
     maxSteps: 1,
-    choices: () => (["remove", "disable"] as const).flatMap(op =>
-        [false, true].map(interrupt => choice<Action>({ op, interrupt }))),
-    act: (w, action) => { w.hosts.server.send(action); },
+    choices: () =>
+        (["remove", "disable"] as const).flatMap((op) =>
+            [false, true].map((interrupt) => choice<Action>({ op, interrupt })),
+        ),
+    act: (w, action) => {
+        w.hosts.server.send(action);
+    },
     reply(_, __, next) {
-        assert(next !== paths.general[2], "no-revoked-backup-on-new-prompt", `Next prompt selected ${next}`);
+        assert(
+            next !== paths.general[2],
+            "no-revoked-backup-on-new-prompt",
+            `Next prompt selected ${JSON.stringify(next)}`,
+        );
     },
 });

@@ -2,7 +2,7 @@ import { openServer, paths } from "./plugin-host.ts";
 
 // Start with an outstanding request on the first automatic backup.
 export async function pending() {
-    const data = new class extends Map<string, unknown> {
+    const data = new (class extends Map<string, unknown> {
         onRead?: () => void;
         rejectWrite = false;
         get(key: string) {
@@ -21,10 +21,10 @@ export async function pending() {
             }
             return super.set(key, value);
         }
-    }();
+    })();
     const app = await openServer(data);
     const initial = await app.prompt("s", "general");
-    if (!initial || !await app.fail(initial)) throw new Error("Missing first retry");
+    if (!initial || !(await app.fail(initial))) throw new Error("Missing first retry");
     const backup = await app.request("s");
     async function revoke(disable: boolean) {
         const draft = structuredClone(await app.rpc.read());

@@ -1,0 +1,27 @@
+import { defineConfig } from "vite-plus";
+
+export default defineConfig({
+    staged: {
+        "*.{ts,mjs,js,json,md,yml,yaml}": "vp check --deny-warnings",
+    },
+    fmt: {
+        singleQuote: false,
+        tabWidth: 4,
+        printWidth: 120,
+        sortPackageJson: false,
+        overrides: [{ files: ["**/*.{json,yml,yaml,md}"], options: { tabWidth: 2 } }],
+    },
+    test: { include: ["tests/**/*.test.{mjs,ts}"] },
+    lint: {
+        jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
+        rules: { "vite-plus/prefer-vite-plus-imports": "error" },
+        overrides: [
+            // These validators deliberately reject ASCII control characters in model IDs.
+            {
+                files: ["plugins/fallback/chains.ts", "plugins/fallback/gui/patterns.ts"],
+                rules: { "no-control-regex": "off" },
+            },
+        ],
+        options: { typeAware: true, typeCheck: true },
+    },
+});

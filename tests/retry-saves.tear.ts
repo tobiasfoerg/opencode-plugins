@@ -5,26 +5,34 @@ import { openServer, paths } from "./plugin-host.ts";
 const [primary, free, original] = paths.general;
 const targets = { disable: null, remove: null, replace: paths.simple[1], variant: `${original}#low` };
 type Action = { op: keyof typeof targets; first: number; native: boolean };
-type Reply = { saved: boolean; early: (string | null)[]; writes: string[]; queued: string | null; after: string | null };
+type Reply = {
+    saved: boolean;
+    early: (string | null)[];
+    writes: string[];
+    queued: string | null;
+    after: string | null;
+};
 
 async function open() {
     const writes: string[] = [];
-    const data = new class extends Map<string, unknown> {
+    const data = new (class extends Map<string, unknown> {
         set(key: string, value: unknown) {
             if (!(value && typeof value === "object" && "pending" in value)) writes.push(key);
             return super.set(key, value);
         }
-    }();
+    })();
     const app = await openServer(data);
     const draft = await app.rpc.read();
     if ("error" in draft) throw new Error(draft.error);
-    const requests = await Promise.all(["a", "b", "queued", "after"].map(async id => {
-        const request = await app.prompt(id, "general");
-        if (!request || !await app.fail(request)) throw new Error("Missing first retry");
-        const backup = await app.request(id);
-        if (format(backup.model) !== free) throw new Error("Wrong first backup");
-        return backup;
-    }));
+    const requests = await Promise.all(
+        ["a", "b", "queued", "after"].map(async (id) => {
+            const request = await app.prompt(id, "general");
+            if (!request || !(await app.fail(request))) throw new Error("Missing first retry");
+            const backup = await app.request(id);
+            if (format(backup.model) !== free) throw new Error("Wrong first backup");
+            return backup;
+        }),
+    );
     writes.length = 0;
     return { app, data, draft, requests, writes };
 }
@@ -32,7 +40,9 @@ async function open() {
 type Trial = Awaited<ReturnType<typeof open>>;
 function signal() {
     let resolve!: () => void;
-    const promise = new Promise<void>(done => { resolve = done; });
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
     return { promise, resolve };
 }
 
@@ -52,7 +62,7 @@ async function race({ app, data, draft, requests, writes }: Trial, edits: Action
     // Both switches have started. Keep one paused while the other completes,
     // the editors race on one revision, and a third retry joins the queue.
     const gates = [0, 1].map(() => ({ entered: signal(), release: signal() }));
-    app.before.switchModel = async id => {
+    app.before.switchModel = async (id) => {
         if (id !== "a" && id !== "b") return;
         const gate = gates[id === "a" ? 0 : 1];
         gate.entered.resolve();
@@ -60,7 +70,7 @@ async function race({ app, data, draft, requests, writes }: Trial, edits: Action
     };
     try {
         const switching = [fail(0), fail(1)];
-        await Promise.all(gates.map(g => g.entered.promise));
+        await Promise.all(gates.map((g) => g.entered.promise));
         const saves = edits.map(({ op }, i) => {
             const config = structuredClone(draft.config);
             const target = targets[op];
@@ -74,13 +84,13 @@ async function race({ app, data, draft, requests, writes }: Trial, edits: Action
         gates[1 - first].release.resolve();
         const results = await Promise.all(saves);
         const outcome = { early: await Promise.all(switching), queued: await queued, after: await fail(3), writes };
-        return results.map(result => {
+        return results.map((result) => {
             if ("error" in result && !result.error.includes("Reload before saving")) throw new Error(result.error);
             return { saved: !("error" in result), ...outcome };
         });
     } finally {
         for (const gate of gates) gate.release.resolve();
-        await Promise.all(editors.map(editor => editor.close?.()));
+        for (const editor of editors) await editor.close?.();
     }
 }
 
@@ -98,8 +108,10 @@ export default test<Action, { editors: number; winners: string[] }, { server: ty
     maxSteps: 1,
     concurrency: 3,
     state: () => ({ editors: 0, winners: [] }),
-    choices: () => (Object.keys(targets) as Action["op"][]).flatMap(op =>
-        [0, 1].flatMap(first => [true, false].map(native => choice<Action>({ op, first, native })))),
+    choices: () =>
+        (Object.keys(targets) as Action["op"][]).flatMap((op) =>
+            [0, 1].flatMap((first) => [true, false].map((native) => choice<Action>({ op, first, native }))),
+        ),
     act(w, edit) {
         w.state.editors++;
         w.hosts.server.send(edit);
@@ -113,7 +125,7 @@ export default test<Action, { editors: number; winners: string[] }, { server: ty
         expect(result.after, "acknowledged-edit-stands").toEqual(targets[action.op]);
         expect(result.writes.slice(0, 2).sort(), "both-routes-written").toEqual(["route/a", "route/b"]);
         expect(result.writes[2], "save-waits-for-both-switches").toEqual("config");
-        expect(result.writes.filter(key => key === "config").length, "one-config-write").toEqual(1);
+        expect(result.writes.filter((key) => key === "config").length, "one-config-write").toEqual(1);
     },
     check(w) {
         if (!w.state.editors) return;

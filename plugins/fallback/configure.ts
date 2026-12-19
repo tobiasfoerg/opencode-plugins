@@ -56,9 +56,15 @@ function validateChange(value: unknown, settings: Settings): Change {
     if (Object.keys(change).some((key) => !["action", "scope", "name", "models"].includes(key))) {
         throw new Error("Unknown change fields are not allowed.");
     }
-    if (typeof change.action !== "string" || !["set", "enable", "disable", "delete"].includes(change.action) ||
-        typeof change.scope !== "string" || !["agents", "providers", "patterns"].includes(change.scope) ||
-        typeof change.name !== "string" || !change.name.length || change.name.length > 256) {
+    if (
+        typeof change.action !== "string" ||
+        !["set", "enable", "disable", "delete"].includes(change.action) ||
+        typeof change.scope !== "string" ||
+        !["agents", "providers", "patterns"].includes(change.scope) ||
+        typeof change.name !== "string" ||
+        !change.name.length ||
+        change.name.length > 256
+    ) {
         throw new Error("Invalid configure change.");
     }
     const action = change.action as Change["action"];
@@ -75,8 +81,11 @@ function validateChange(value: unknown, settings: Settings): Change {
 export function buildDraft(settings: Settings, input: unknown): { input: Save; summary: string } {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected configure changes.");
     const request = input as Record<string, unknown>;
-    if (Object.keys(request).some((key) => !["changes", "cooldownSeconds"].includes(key)) ||
-        !Array.isArray(request.changes) || request.changes.length > MAX_CHANGES) {
+    if (
+        Object.keys(request).some((key) => !["changes", "cooldownSeconds"].includes(key)) ||
+        !Array.isArray(request.changes) ||
+        request.changes.length > MAX_CHANGES
+    ) {
         throw new Error(`Expected up to ${MAX_CHANGES} changes and an optional cooldown.`);
     }
     const changes = request.changes.map((change) => validateChange(change, settings));
@@ -88,7 +97,7 @@ export function buildDraft(settings: Settings, input: unknown): { input: Save; s
     const config: Config = structuredClone(settings.config);
     for (const change of changes) {
         const { action, scope, name } = change;
-        const rules = scope === "patterns" ? config.patterns ??= {} : config[scope];
+        const rules = scope === "patterns" ? (config.patterns ??= {}) : config[scope];
         if (action === "set") {
             rules[name] = modelList(change.models, settings, scope !== "patterns");
         } else {
@@ -99,26 +108,37 @@ export function buildDraft(settings: Settings, input: unknown): { input: Save; s
     }
     const summary: string[] = [];
     if (request.cooldownSeconds !== undefined) {
-        if (!Number.isInteger(request.cooldownSeconds) || (request.cooldownSeconds as number) < 1 || (request.cooldownSeconds as number) > 86400) {
+        if (
+            typeof request.cooldownSeconds !== "number" ||
+            !Number.isInteger(request.cooldownSeconds) ||
+            request.cooldownSeconds < 1 ||
+            request.cooldownSeconds > 86400
+        ) {
             throw new Error("Cooldown must be a whole number between 1 and 86400 seconds.");
         }
         summary.push(`Cooldown: ${config.cooldownSeconds}s → ${request.cooldownSeconds}s`);
-        config.cooldownSeconds = request.cooldownSeconds as number;
+        config.cooldownSeconds = request.cooldownSeconds;
     }
     const validated = validate(config);
     for (const { scope, name } of changes) {
         const describe = (state: Config) => {
             const list = state[scope]?.[name];
-            return list ? `${isDisabled(state, scope, name) ? "disabled" : "enabled"} · ${list.join(" → ")}` : "no rule";
+            return list
+                ? `${isDisabled(state, scope, name) ? "disabled" : "enabled"} · ${list.join(" → ")}`
+                : "no rule";
         };
-        const title = scope === "patterns" ? `Dynamic source ${name} · backups only` : `${scope === "agents" ? "Agent" : "Provider"} ${name}`;
+        const title =
+            scope === "patterns"
+                ? `Dynamic source ${name} · backups only`
+                : `${scope === "agents" ? "Agent" : "Provider"} ${name}`;
         const lines = [title, `Before: ${describe(settings.config)}`, `After: ${describe(validated)}`];
         if (scope === "agents" && validated.agents[name]) {
             const primary = settings.agentModels?.[name];
             const provider = primary?.split("/", 1)[0];
             const pattern = primary && applicablePattern(validated, primary);
             if (pattern) lines.push(`Override warning: takes precedence over dynamic source ${pattern}.`);
-            else if (provider && validated.providers[provider]) lines.push(`Override warning: takes precedence over provider ${provider}.`);
+            else if (provider && validated.providers[provider])
+                lines.push(`Override warning: takes precedence over provider ${provider}.`);
         }
         lines.push(...diagnostics(validated[scope]?.[name] ?? [], settings.models));
         summary.push(lines.join("\n"));

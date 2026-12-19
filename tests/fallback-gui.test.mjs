@@ -1,7 +1,8 @@
-const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
-const { test } = require("node:test");
-const ts = require("typescript");
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "vite-plus/test";
+import ts from "typescript";
+import * as setup from "../plugins/fallback/gui/setup.ts";
 
 const { outputText } = ts.transpileModule(readFileSync("plugins/fallback/gui/init.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
@@ -13,7 +14,10 @@ function signal() {
     return {
         Version: () => n,
         Connect: (fn) => listeners.push(fn),
-        Fire() { n++; for (const listener of listeners) listener(); },
+        Fire() {
+            n++;
+            for (const listener of listeners) listener();
+        },
     };
 }
 
@@ -24,11 +28,19 @@ function windowHost() {
     const commands = {};
     const session = { id: "one", agent: "helper", serverId: "remote", directory: "/repo" };
     const state = {
-        server: "remote", writable: true, confirm: false, answers: [], dialogs: [],
+        server: "remote",
+        writable: true,
+        confirm: false,
+        answers: [],
+        dialogs: [],
         settings: {
             config: { agents: { build: ["a/one", "missing/x"] }, providers: {}, cooldownSeconds: 600 },
-            agents: ["build", "helper"], revision: "r1",
-            models: [{ providerID: "a", id: "one", variants: ["fast"] }, { providerID: "b", id: "two", variants: [] }],
+            agents: ["build", "helper"],
+            revision: "r1",
+            models: [
+                { providerID: "a", id: "one", variants: ["fast"] },
+                { providerID: "b", id: "two", variants: [] },
+            ],
         },
     };
     const services = {
@@ -45,64 +57,138 @@ function windowHost() {
                     if (state.stale) output = { error: "Settings changed on the server. Reload before saving." };
                     else state.settings.config = input.config;
                 }
-                if (method === "status") output = {
-                    selected: "b/two", preferred: "a/one", chain: ["a/one", "b/two"],
-                    cooldowns: { "a/one": 5500 }, rule: "agent:helper",
-                    lastFailure: { model: "a/one", reason: "HTTP 503", at: 400 },
-                    disabled: false, diagnostics: ["Provider unavailable"],
-                };
-                if (method === "reset") output = {
-                    selected: "a/one", preferred: "a/one", chain: ["a/one", "b/two"],
-                    cooldowns: {}, rule: "agent:helper",
-                };
+                if (method === "status")
+                    output = {
+                        selected: "b/two",
+                        preferred: "a/one",
+                        chain: ["a/one", "b/two"],
+                        cooldowns: { "a/one": 5500 },
+                        rule: "agent:helper",
+                        lastFailure: { model: "a/one", reason: "HTTP 503", at: 400 },
+                        disabled: false,
+                        diagnostics: ["Provider unavailable"],
+                    };
+                if (method === "reset")
+                    output = {
+                        selected: "a/one",
+                        preferred: "a/one",
+                        chain: ["a/one", "b/two"],
+                        cooldowns: {},
+                        rule: "agent:helper",
+                    };
                 return { ok: true, json: { output: structuredClone(output) } };
             },
             OnEvent(type, options) {
                 state.subscription = { type, options };
-                return { Connect(fn) { serverEvents[type] = fn; } };
+                return {
+                    Connect(fn) {
+                        serverEvents[type] = fn;
+                    },
+                };
             },
         },
-        Layout: { OpenSettings(id) { state.open = id; } },
-        Toast: { Success() {}, Info(text) { state.info = text; }, Error(text) { state.error = text; } },
-        Notifications: { Notify(spec) { (state.notifications ||= []).push(spec); } },
+        Layout: {
+            OpenSettings(id) {
+                state.open = id;
+            },
+        },
+        Toast: {
+            Success() {},
+            Info(text) {
+                state.info = text;
+            },
+            Error(text) {
+                state.error = text;
+            },
+        },
+        Notifications: {
+            Notify(spec) {
+                (state.notifications ||= []).push(spec);
+            },
+        },
         System: { Now: () => 500 },
         Dialog: {
-            SelectAsync(spec) { state.dialogs.push(spec); return state.answers.shift(); },
-            PromptAsync(spec) { state.dialogs.push(spec); return state.answers.shift(); },
-            ConfirmAsync(spec) { state.dialogs.push(spec); state.onConfirm?.(); return state.confirm; },
-            AlertAsync: ({ body }) => { state.alert = body; },
+            SelectAsync(spec) {
+                state.dialogs.push(spec);
+                return state.answers.shift();
+            },
+            PromptAsync(spec) {
+                state.dialogs.push(spec);
+                return state.answers.shift();
+            },
+            ConfirmAsync(spec) {
+                state.dialogs.push(spec);
+                state.onConfirm?.();
+                return state.confirm;
+            },
+            AlertAsync: ({ body }) => {
+                state.alert = body;
+            },
         },
     };
     const host = {
-        GetService: (name) => services[name], CreateSignal: signal,
+        GetService: (name) => services[name],
+        CreateSignal: signal,
         CreateEditor(text) {
-            return { Text: () => text, Changed: signal(), SetText(value) { text = value; this.Changed.Fire(); } };
+            return {
+                Text: () => text,
+                Changed: signal(),
+                SetText(value) {
+                    text = value;
+                    this.Changed.Fire();
+                },
+            };
         },
-        AddSettingsPage(spec) { state.page = spec; },
-        AddCommand(spec) { commands[spec.id] = spec; },
+        AddSettingsPage(spec) {
+            state.page = spec;
+        },
+        AddCommand(spec) {
+            commands[spec.id] = spec;
+        },
     };
     const ui = { text: (text) => ({ text }) };
     for (const type of ["button", "row", "col", "frame", "settingsList", "settingsRow", "field", "select"]) {
         ui[type] = (props, children = []) => ({ type, ...props, children: [children].flat() });
     }
     const modules = {
-        "@opencode/plugin": { defineWindow: (fn) => fn(host) }, "@opencode/ui": ui,
-        "./setup": require("../plugins/fallback/gui/setup.ts"),
+        "@opencode/plugin": { defineWindow: (fn) => fn(host) },
+        "@opencode/ui": ui,
+        "./setup": setup,
     };
-    new Function("require", "exports", "task", outputText)((id) => modules[id], {}, { spawn(fn) { tasks.push(fn()); } });
+    // Load the checked-in GUI entry with a fresh simulated Rune host per test.
+    // oxlint-disable-next-line typescript/no-implied-eval
+    new Function("require", "exports", "task", outputText)(
+        (id) => modules[id],
+        {},
+        {
+            spawn(fn) {
+                tasks.push(fn());
+            },
+        },
+    );
     function render() {
         const root = state.page.render({ Handler: (fn) => fn, Memo: (_, __, fn) => fn() });
         const nodes = [];
-        function visit(node) { nodes.push(node); (node.children || []).forEach(visit); }
+        function visit(node) {
+            nodes.push(node);
+            (node.children || []).forEach(visit);
+        }
         visit(root);
         return nodes;
     }
     const get = (key) => render().find((node) => node.key === key);
     const change = (key, value) => get(key).onChange({ value });
-    const text = () => render().map((n) => n.text).join(" ");
+    const text = () =>
+        render()
+            .map((n) => n.text)
+            .join(" ");
     const flush = () => Promise.all(tasks.splice(0));
-    async function press(key) { await get(key).onPress(); await flush(); }
-    const emit = (data, serverId = "remote", type = "rpc.fallback.switched") => serverEvents["rpc.fallback."]({ data, serverId, type });
+    async function press(key) {
+        await get(key).onPress();
+        await flush();
+    }
+    const emit = (data, serverId = "remote", type = "rpc.fallback.switched") =>
+        serverEvents["rpc.fallback."]({ data, serverId, type });
     return { state, calls, commands, get, change, text, press, flush, emit };
 }
 
@@ -116,11 +202,18 @@ test("Rune init suggests the active agent and previews the full chain before sav
     assert.equal(state.dialogs[0].options[0].value, "agents:helper");
     assert.match(state.dialogs.at(-1).body, /a\/one#fast → b\/two/);
     assert.match(state.dialogs.at(-1).body, /charge/);
-    assert.deepEqual(calls.map((call) => call.method), ["read", "save"]);
+    assert.deepEqual(
+        calls.map((call) => call.method),
+        ["read", "save"],
+    );
     assert.deepEqual(calls[1].options, { server: "remote", directory: "/repo" });
     assert.deepEqual(calls[1].input, {
         revision: "r1",
-        config: { agents: { build: ["a/one", "missing/x"], helper: ["a/one#fast", "b/two"] }, providers: {}, cooldownSeconds: 600 },
+        config: {
+            agents: { build: ["a/one", "missing/x"], helper: ["a/one#fast", "b/two"] },
+            providers: {},
+            cooldownSeconds: 600,
+        },
     });
     assert.equal(get("name").value, "helper");
     assert(get("save").disabled);
@@ -135,10 +228,15 @@ test("Rune init aborts on a server change and respects read-only connections and
     state.writable = true;
     state.answers.push("agents:helper", "a/one", "fast", "b/two");
     state.confirm = true;
-    state.onConfirm = () => { state.server = "other"; };
+    state.onConfirm = () => {
+        state.server = "other";
+    };
     await commands.init.run();
     assert.match(state.error, /connection changed/);
-    assert.deepEqual(calls.map((call) => call.method), ["read"]);
+    assert.deepEqual(
+        calls.map((call) => call.method),
+        ["read"],
+    );
     text();
     await flush();
     await press("remove-1");
@@ -193,7 +291,7 @@ test("Rune editor updates models, variants, ordering, provider rules and cooldow
 });
 
 test("Rune per-rule toggle is draft-only and deleting a rule clears its disabled marker", async () => {
-    const { state, get, text, press, flush } = windowHost();
+    const { state, text, press, flush } = windowHost();
     text();
     await flush();
     await press("toggle-rule");
@@ -256,7 +354,12 @@ test("Rune editor uses primary models for unconfigured agents, hides hidden agen
     assert.match(text(), /b\/two/);
     assert.equal(get("toggle-rule"), undefined);
     assert(get("save").disabled);
-    assert.doesNotMatch(get("name").options.map((option) => option.value).join(" "), /hidden/);
+    assert.doesNotMatch(
+        get("name")
+            .options.map((option) => option.value)
+            .join(" "),
+        /hidden/,
+    );
     change("copy-source", "build");
     assert.match(text(), /Unsaved/);
     await press("save");
@@ -362,6 +465,8 @@ test("Rune reset restores the routed session's preferred model and switched noti
     assert.equal(state.notifications[1].title, "Fallback recovered");
     await commands.reset.run();
     assert.deepEqual(calls.at(-1), {
-        method: "reset", input: { sessionID: "one" }, options: { server: "remote", directory: "/repo" },
+        method: "reset",
+        input: { sessionID: "one" },
+        options: { server: "remote", directory: "/repo" },
     });
 });

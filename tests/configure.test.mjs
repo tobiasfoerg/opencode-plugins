@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vite-plus/test";
 import { buildDraft } from "../plugins/fallback/configure.ts";
 import { validate } from "../plugins/fallback/chains.ts";
 import { fallbackCommand, globalReport } from "../plugins/fallback/command.ts";
@@ -12,9 +12,12 @@ const models = [
 ];
 
 test("global report includes disabled rules and ordered pattern backups without session details", () => {
-    const report = globalReport(validate({
-        patterns: { "a/*": ["b/two#fast", "c/three"] }, disabled: { patterns: ["a/*"] },
-    }));
+    const report = globalReport(
+        validate({
+            patterns: { "a/*": ["b/two#fast", "c/three"] },
+            disabled: { patterns: ["a/*"] },
+        }),
+    );
     assert.match(report, /a\/\* \(disabled\): b\/two#fast → c\/three/);
     assert.match(report, /Agents: none/);
     assert.match(report, /Provider defaults: none/);
@@ -24,22 +27,38 @@ test("global report includes disabled rules and ordered pattern backups without 
 test("approval is scoped to the calling session and form; stops and disposal discard the proposal", async () => {
     const forms = [];
     const cancelled = [];
-    const command = fallbackCommand({
-        async create(form) { forms.push(form); },
-        async cancel({ formID }) { cancelled.push(formID); },
-    }, {});
+    const command = fallbackCommand(
+        {
+            async create(form) {
+                forms.push(form);
+            },
+            async cancel({ formID }) {
+                cancelled.push(formID);
+            },
+        },
+        {},
+    );
     const tools = {};
     const writes = [];
-    registerTools({ add(tool) { tools[tool.name] = tool; } }, {
-        approve: command.approve,
-        async settings(input) {
-            if (input) writes.push(input);
-            return settings();
+    registerTools(
+        {
+            add(tool) {
+                tools[tool.name] = tool;
+            },
         },
-    });
+        {
+            approve: command.approve,
+            async settings(input) {
+                if (input) writes.push(input);
+                return settings();
+            },
+        },
+    );
     const ask = async (controller) => {
-        const result = tools.fallback_configure.execute({ changes: [], cooldownSeconds: 30 },
-            { sessionID: "one", signal: controller.signal });
+        const result = tools.fallback_configure.execute(
+            { changes: [], cooldownSeconds: 30 },
+            { sessionID: "one", signal: controller.signal },
+        );
         await new Promise((resolve) => setImmediate(resolve));
         return { result, id: forms.at(-1).id };
     };
@@ -56,23 +75,30 @@ test("approval is scoped to the calling session and form; stops and disposal dis
     assert.deepEqual(cancelled, [first.id, second.id]);
     assert.deepEqual(writes, []);
 });
-const settings = (config = validate({
-    agents: { helper: ["a/one#fast", "b/three"] },
-    providers: { a: ["a/one"] },
-    patterns: { "b/*": ["a/two"] },
-    cooldownSeconds: 600,
-    disabled: { agents: ["helper"] },
-})) => ({
-    revision: "rev", config, agents: ["helper", "other"],
-    models, agentModels: { helper: "a/one" },
+const settings = (
+    config = validate({
+        agents: { helper: ["a/one#fast", "b/three"] },
+        providers: { a: ["a/one"] },
+        patterns: { "b/*": ["a/two"] },
+        cooldownSeconds: 600,
+        disabled: { agents: ["helper"] },
+    }),
+) => ({
+    revision: "rev",
+    config,
+    agents: ["helper", "other"],
+    models,
+    agentModels: { helper: "a/one" },
 });
 
 test("builds immutable ordered snapshots, preserving exact variants and disabled status", () => {
     const before = settings();
-    const result = buildDraft(before, { changes: [
-        { action: "set", scope: "agents", name: "helper", models: ["a/one#fast", "b/*"] },
-        { action: "set", scope: "patterns", name: "future/*", models: ["a/*"] },
-    ] });
+    const result = buildDraft(before, {
+        changes: [
+            { action: "set", scope: "agents", name: "helper", models: ["a/one#fast", "b/*"] },
+            { action: "set", scope: "patterns", name: "future/*", models: ["a/*"] },
+        ],
+    });
     assert.deepEqual(result.input.config.agents.helper, ["a/one#fast", "b/three"]);
     assert.deepEqual(result.input.config.patterns["future/*"], ["a/one", "a/two"]);
     assert.deepEqual(result.input.config.disabled.agents, ["helper"]);
@@ -83,15 +109,17 @@ test("builds immutable ordered snapshots, preserving exact variants and disabled
 });
 
 test("supports toggle, delete and cooldown-only drafts", () => {
-    const fresh = buildDraft(settings(validate({})), { changes: [
-        { scope: "patterns", action: "set", name: "b/*", models: ["a/*"] },
-    ] });
+    const fresh = buildDraft(settings(validate({})), {
+        changes: [{ scope: "patterns", action: "set", name: "b/*", models: ["a/*"] }],
+    });
     assert.deepEqual(fresh.input.config.patterns, { "b/*": ["a/one", "a/two"] });
     assert.match(fresh.summary, /Before: no rule\nAfter: enabled · a\/one → a\/two/);
-    const first = buildDraft(settings(), { changes: [
-        { action: "enable", scope: "agents", name: "helper" },
-        { action: "disable", scope: "providers", name: "a" },
-    ] });
+    const first = buildDraft(settings(), {
+        changes: [
+            { action: "enable", scope: "agents", name: "helper" },
+            { action: "disable", scope: "providers", name: "a" },
+        ],
+    });
     assert.equal(first.input.config.disabled.agents.includes("helper"), false);
     assert.equal(first.input.config.disabled.providers.includes("a"), true);
     const deleted = buildDraft(settings(), { changes: [{ action: "delete", scope: "agents", name: "helper" }] });
@@ -110,10 +138,12 @@ test("rejects malformed, unknown, duplicate, unavailable and oversized edits", (
         { changes: [{ action: "set", scope: "agents", name: "helper", models: ["a/missing"] }] },
         { changes: [{ action: "set", scope: "agents", name: "helper", models: ["a/one", "a/one#fast"] }] },
         { changes: [{ action: "disable", scope: "agents", name: "helper", extra: true }] },
-        { changes: [
-            { action: "enable", scope: "agents", name: "helper" },
-            { action: "delete", scope: "agents", name: "helper" },
-        ] },
+        {
+            changes: [
+                { action: "enable", scope: "agents", name: "helper" },
+                { action: "delete", scope: "agents", name: "helper" },
+            ],
+        },
         { changes: [], cooldownSeconds: 0 },
         { changes: [{ action: "enable", scope: "agents", name: "other" }] },
         { changes: Array.from({ length: 33 }, () => ({ action: "enable", scope: "agents", name: "helper" })) },

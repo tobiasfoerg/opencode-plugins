@@ -49,7 +49,12 @@ const server = host<Awaited<ReturnType<typeof open>>, Action, boolean | null, Sn
     },
     async observe({ app, pending }) {
         const { chain, disabled, cooldowns } = await app.rpc.status({ sessionID });
-        return { pending: pending && format(pending.model), cooling: Object.keys(cooldowns), chain, disabled: !!disabled };
+        return {
+            pending: pending && format(pending.model),
+            cooling: Object.keys(cooldowns),
+            chain,
+            disabled: !!disabled,
+        };
     },
 });
 
@@ -82,7 +87,7 @@ export default test<Action, State, { server: typeof server }>({
             // that just failed. No plugin route lookup in the expectation.
             const excluded = new Set(action.op === "reset" ? [] : cooling);
             if (action.op === "fail") excluded.add(pending!.split("#")[0]);
-            w.state.expected = rules[w.state.rule].find(ref => !excluded.has(ref.split("#")[0])) ?? null;
+            w.state.expected = rules[w.state.rule].find((ref) => !excluded.has(ref.split("#")[0])) ?? null;
         }
         w.hosts.server.send(action);
     },
@@ -94,7 +99,8 @@ export default test<Action, State, { server: typeof server }>({
     check(w) {
         const { pending, chain, disabled } = w.snapshots.server;
         expect({ chain, disabled }, "committed-rule").toEqual({
-            chain: rules[w.state.rule], disabled: w.state.rule === "disabled",
+            chain: rules[w.state.rule],
+            disabled: w.state.rule === "disabled",
         });
         expect(pending, "request-after-edit").toEqual(w.state.expected);
         if (w.state.edited && w.state.last === "fail") w.collect(`fail-after-${w.state.rule}`);

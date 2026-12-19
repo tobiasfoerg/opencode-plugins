@@ -47,12 +47,19 @@ const stub = createServer(async (req, res) => {
         for (const tool of body.tools) tools.add(tool.function?.name);
         const code = fail.get(model);
         if (code) {
-            res.writeHead(code, { "content-type": "application/json", ...(retryAfter && { "retry-after": retryAfter }) });
+            res.writeHead(code, {
+                "content-type": "application/json",
+                ...(retryAfter && { "retry-after": retryAfter }),
+            });
             return res.end(JSON.stringify(budget || { error: { message: "Fixture provider error", type: "fixture" } }));
         }
         if (requestTool) {
-            toolCall = { index: 0, id: requestTool.id, type: "function",
-                function: { name: requestTool.name, arguments: JSON.stringify(requestTool.input) } };
+            toolCall = {
+                index: 0,
+                id: requestTool.id,
+                type: "function",
+                function: { name: requestTool.name, arguments: JSON.stringify(requestTool.input) },
+            };
             requestTool = undefined;
         }
         const reply = body.messages.findLast((m) => m.role === "tool" && m.tool_call_id?.startsWith("call_fallback_"));
@@ -60,9 +67,17 @@ const stub = createServer(async (req, res) => {
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
     const answer = toolCall ? { tool_calls: [toolCall] } : { content: `Answer: ${model}` };
-    for (const [delta, finish_reason] of [[{ role: "assistant", ...answer }, null], [{}, toolCall ? "tool_calls" : "stop"]]) {
-        const data = { id: "chatcmpl-demo", object: "chat.completion.chunk", model, created: 1,
-            choices: [{ index: 0, delta, finish_reason }] };
+    for (const [delta, finish_reason] of [
+        [{ role: "assistant", ...answer }, null],
+        [{}, toolCall ? "tool_calls" : "stop"],
+    ]) {
+        const data = {
+            id: "chatcmpl-demo",
+            object: "chat.completion.chunk",
+            model,
+            created: 1,
+            choices: [{ index: 0, delta, finish_reason }],
+        };
         res.write("data: " + JSON.stringify(data) + "\n\n");
     }
     res.end("data: [DONE]\n\n");
@@ -88,10 +103,17 @@ try {
     // before it builds that model's request. Only the fixture has this hook.
     const pausePlugin = join(root, "pause-backup");
     await mkdir(pausePlugin);
-    await writeFile(join(pausePlugin, "package.json"), JSON.stringify({
-        name: "pause-backup", type: "module", exports: { ".": "./server.ts" },
-    }));
-    await writeFile(join(pausePlugin, "server.ts"), `
+    await writeFile(
+        join(pausePlugin, "package.json"),
+        JSON.stringify({
+            name: "pause-backup",
+            type: "module",
+            exports: { ".": "./server.ts" },
+        }),
+    );
+    await writeFile(
+        join(pausePlugin, "server.ts"),
+        `
         import { Plugin } from "@opencode/plugin";
         export default Plugin.define({
             id: "pause-backup",
@@ -103,47 +125,77 @@ try {
                 });
             },
         });
-    `);
+    `,
+    );
     const provider = (ids) => ({
-        name: "Fixture", env: ["FIXTURE_KEY"], package: "@opencode/ai/providers/openai-compatible",
+        name: "Fixture",
+        env: ["FIXTURE_KEY"],
+        package: "@opencode/ai/providers/openai-compatible",
         settings: { baseURL: `http://127.0.0.1:${stubPort}/v1` },
-        models: Object.fromEntries(ids.map((id) => [id, {
-            name: id, variants: [{ id: "fast", headers: { "x-variant": "fast" } }],
-        }])),
+        models: Object.fromEntries(
+            ids.map((id) => [
+                id,
+                {
+                    name: id,
+                    variants: [{ id: "fast", headers: { "x-variant": "fast" } }],
+                },
+            ]),
+        ),
     });
     const options = { agents: { helper: ["fixture-a/manual"] } };
-    await writeFile(join(config, "opencode.json"), JSON.stringify({
-        plugins: [{ package: standalone, options }, pausePlugin],
-        model: "fixture-a/normal",
-        agents: {
-            helper: { mode: "subagent", description: "Test subagent" },
-            reviewer: { mode: "subagent", description: "Test reviewer", model: "fixture-a/normal#fast" },
-            analyst: { mode: "subagent", description: "Test analyst", model: "fixture-a/first" },
-        },
-        providers: { "fixture-a": provider(["normal", "first", "manual"]), "fixture-b": provider(["second", "third"]) },
-    }));
+    await writeFile(
+        join(config, "opencode.json"),
+        JSON.stringify({
+            plugins: [{ package: standalone, options }, pausePlugin],
+            model: "fixture-a/normal",
+            agents: {
+                helper: { mode: "subagent", description: "Test subagent" },
+                reviewer: { mode: "subagent", description: "Test reviewer", model: "fixture-a/normal#fast" },
+                analyst: { mode: "subagent", description: "Test analyst", model: "fixture-a/first" },
+            },
+            providers: {
+                "fixture-a": provider(["normal", "first", "manual"]),
+                "fixture-b": provider(["second", "third"]),
+            },
+        }),
+    );
     async function api(path, body, method = body ? "POST" : "GET") {
         const response = await fetch(`http://127.0.0.1:${port}/api/${path}`, {
             method,
-            headers: { authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64"),
-                "content-type": "application/json" },
-            body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
+            headers: {
+                authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64"),
+                "content-type": "application/json",
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(10000),
         });
         const result = JSON.parse((await response.text()) || "null");
         if (!response.ok) throw new Error(`${path}: ${response.status} ${JSON.stringify(result).slice(0, 400)}`);
         return result;
     }
     async function start() {
-        child = spawn(process.env.OPENCODE_BIN || "opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
-            cwd: root,
-            env: {
-                PATH: process.env.PATH, HOME: root, TMPDIR: root,
-                XDG_DATA_HOME: join(root, "data"), XDG_CACHE_HOME: join(root, "cache"),
-                XDG_STATE_HOME: join(root, "state"), XDG_CONFIG_HOME: join(root, "xdg"),
-                OPENCODE_PASSWORD: password, FIXTURE_KEY: "local",
+        child = spawn(
+            process.env.OPENCODE_BIN || "opencode",
+            ["serve", "--hostname", "127.0.0.1", "--port", String(port)],
+            {
+                cwd: root,
+                env: {
+                    PATH: process.env.PATH,
+                    HOME: root,
+                    TMPDIR: root,
+                    XDG_DATA_HOME: join(root, "data"),
+                    XDG_CACHE_HOME: join(root, "cache"),
+                    XDG_STATE_HOME: join(root, "state"),
+                    XDG_CONFIG_HOME: join(root, "xdg"),
+                    OPENCODE_PASSWORD: password,
+                    FIXTURE_KEY: "local",
+                },
             },
-        });
-        for (const stream of [child.stderr, child.stdout]) stream.on("data", (chunk) => { log = (log + chunk).slice(-2000); });
+        );
+        for (const stream of [child.stderr, child.stdout])
+            stream.on("data", (chunk) => {
+                log = (log + chunk).slice(-2000);
+            });
         for (let i = 0; i < 80; i++) {
             if (child.exitCode !== null) throw new Error("OpenCode exited");
             if (await api("info").catch(() => null)) break;
@@ -152,7 +204,7 @@ try {
         await api("agent");
         for (let i = 0; i < 30; i++) {
             const plugins = await api("plugin");
-            if (plugins.data.some(p => p.id === "fallback")) return plugins;
+            if (plugins.data.some((p) => p.id === "fallback")) return plugins;
             await wait(100);
         }
         throw new Error("No plugins loaded.");
@@ -161,7 +213,7 @@ try {
     const plugins = await start();
     const plugin = plugins.data.find((item) => item.id === "fallback");
     assert.equal(plugin?.state.status, "active", JSON.stringify(plugins).slice(-600));
-    assert.equal(plugins.data.find(p => p.id === "pause-backup")?.state.status, "active");
+    assert.equal(plugins.data.find((p) => p.id === "pause-backup")?.state.status, "active");
     for (const part of ["server", "rpc", "gui", "tui"]) assert.equal(plugin.features[part], true, part);
     assert.equal((await api("agent")).data.find((a) => a.id === "helper").model?.id, "manual");
     const read = await rpc("read");
@@ -216,9 +268,15 @@ try {
         }
     }
     const recording = recordNotices();
-    const create = async (agent, id, parentID) => (await api("session", {
-        title: "Test", agent, parentID, ...(id ? { model: { providerID: "fixture-a", id } } : {}),
-    })).data.id;
+    const create = async (agent, id, parentID) =>
+        (
+            await api("session", {
+                title: "Test",
+                agent,
+                parentID,
+                ...(id ? { model: { providerID: "fixture-a", id } } : {}),
+            })
+        ).data.id;
     assert.equal((await api("command")).data.filter((entry) => entry.name === "fallback").length, 1);
     const mobile = await create("plan");
     const command = (text) => api(`session/${mobile}/command`, { name: "fallback", text });
@@ -226,14 +284,21 @@ try {
     async function reply(choice, title) {
         for (let i = 0; i < 50; i++) {
             const [form] = (await api(forms)).data;
-            if (!form) { await wait(20); continue; }
+            if (!form) {
+                await wait(20);
+                continue;
+            }
             assert.match(form.title, title);
             const field = form.fields[0];
             if (choice == null) await api(`${forms}/${form.id}`, undefined, "DELETE");
             else {
-                if (field.options) for (const value of [choice].flat()) {
-                    assert(field.options.some((option) => option.value === value), `${form.title}: ${value}`);
-                }
+                if (field.options)
+                    for (const value of [choice].flat()) {
+                        assert(
+                            field.options.some((option) => option.value === value),
+                            `${form.title}: ${value}`,
+                        );
+                    }
                 await api(`${forms}/${form.id}/reply`, { answer: { choice } });
             }
             return field;
@@ -277,7 +342,10 @@ try {
     assert.match((await reply("done", /Fallback/)).description, /Restored/);
     const baseConfig = { ...rules, providers: {} };
     async function restoreBase() {
-        assert.deepEqual((await rpc("save", { revision: (await rpc("read")).revision, config: baseConfig })).config, baseConfig);
+        assert.deepEqual(
+            (await rpc("save", { revision: (await rpc("read")).revision, config: baseConfig })).config,
+            baseConfig,
+        );
     }
     await restoreBase();
     await command("init");
@@ -291,8 +359,12 @@ try {
     assert.match(batch.description, /Agent: plan\nfixture-a\/normal → fixture-b\/second#fast/);
     assert.match(batch.description, /Agent: reviewer\nfixture-a\/normal#fast → fixture-b\/second#fast/);
     assert.deepEqual(await afterSave("reviewer"), {
-        ...baseConfig, agents: { ...baseConfig.agents, plan: ["fixture-a/normal", "fixture-b/second#fast"],
-            reviewer: ["fixture-a/normal#fast", "fixture-b/second#fast"] },
+        ...baseConfig,
+        agents: {
+            ...baseConfig.agents,
+            plan: ["fixture-a/normal", "fixture-b/second#fast"],
+            reviewer: ["fixture-a/normal#fast", "fixture-b/second#fast"],
+        },
     });
     await command("edit analyst");
     const picker = await reply("copy:build", /Add backup/);
@@ -345,7 +417,7 @@ try {
     assert.equal((await rpc("status", { sessionID: id })).agent, "build");
     await ask(id, ["first", "second", "third"]);
     assert.equal(variants[1], "fast");
-    assert(tools.has("fallback_status"), `Server status tool missing: ${[...tools]}`);
+    assert(tools.has("fallback_status"), `Server status tool missing: ${[...tools].join(", ")}`);
     assert(tools.has("fallback_settings"));
     assert(tools.has("fallback_configure"));
     const status = await rpc("status", { sessionID: id });
@@ -366,11 +438,14 @@ try {
     await wait(2100);
     await ask(id, ["first"]);
     assert.deepEqual((await rpc("status", { sessionID: id })).lastFailure, status.lastFailure);
-    assert.deepEqual(notices.map(({ sessionID, from, to, reason }) => [sessionID, from, to, reason]), [
-        [id, "fixture-a/first", "fixture-b/second#fast", "HTTP 429"],
-        [id, "fixture-b/second#fast", "fixture-b/third", "HTTP 503"],
-        [id, "fixture-b/third", "fixture-a/first", "Cooldown ended"],
-    ]);
+    assert.deepEqual(
+        notices.map(({ sessionID, from, to, reason }) => [sessionID, from, to, reason]),
+        [
+            [id, "fixture-a/first", "fixture-b/second#fast", "HTTP 429"],
+            [id, "fixture-b/second#fast", "fixture-b/third", "HTTP 503"],
+            [id, "fixture-b/third", "fixture-a/first", "Cooldown ended"],
+        ],
+    );
     const before = (await api(`session/${id}/message?limit=1&order=desc`)).data[0].id;
     failSummary = true;
     await api(`session/${id}/compact`, {});
@@ -452,7 +527,8 @@ try {
     fail.clear();
     fail.set("first", 429);
     budget = {
-        type: "error", error: { type: "BudgetLimitError", message: "Policy budget exceeded" },
+        type: "error",
+        error: { type: "BudgetLimitError", message: "Policy budget exceeded" },
         metadata: { coverage: "all", resetsAt: new Date(Date.now() + 120000).toISOString() },
     };
     const limited = await create("build");
@@ -518,19 +594,22 @@ try {
     assert.deepEqual(inventory.config, baseConfig);
     assert(inventory.suggestions.some(({ name }) => name === "reviewer"));
     assert(inventory.models.some(({ id }) => id === "second"));
-    const proposals = { changes: [
-        { scope: "patterns", action: "set", name: "fixture-a/*", models: ["fixture-b/*"] },
-        { scope: "agents", action: "disable", name: "helper" },
-    ], cooldownSeconds: 137 };
+    const proposals = {
+        changes: [
+            { scope: "patterns", action: "set", name: "fixture-a/*", models: ["fixture-b/*"] },
+            { scope: "agents", action: "disable", name: "helper" },
+        ],
+        cooldownSeconds: 137,
+    };
     const decide = (choice) => async () => {
         const field = await reply(choice, /Save Fallback changes proposed by the agent/);
         for (const ref of ["fixture-b/second", "fixture-b/third", "helper", "fixture-a/*", "137", "charge"]) {
             assert(field.description.includes(ref), field.description);
         }
     };
-    const invalid = await runTool("fallback_configure", { changes: [
-        { scope: "agents", action: "set", name: "plan", models: ["fixture-a/unknown"] },
-    ] });
+    const invalid = await runTool("fallback_configure", {
+        changes: [{ scope: "agents", action: "set", name: "plan", models: ["fixture-a/unknown"] }],
+    });
     assert(invalid.error);
     assert.deepEqual((await api(forms)).data, []);
     for (const choice of ["cancel", null]) {
@@ -550,9 +629,12 @@ try {
     assert.deepEqual((await rpc("read")).config, concurrent);
     const accepted = await runTool("fallback_configure", proposals, decide("save"));
     assert.equal(accepted.saved, true);
-    assert.deepEqual(accepted.config, { ...baseConfig, cooldownSeconds: 137,
+    assert.deepEqual(accepted.config, {
+        ...baseConfig,
+        cooldownSeconds: 137,
         patterns: { "fixture-a/*": ["fixture-b/second", "fixture-b/third"] },
-        disabled: { agents: ["helper"], providers: [] } });
+        disabled: { agents: ["helper"], providers: [] },
+    });
     assert.deepEqual((await rpc("read")).config, accepted.config);
     assert.deepEqual((await api(forms)).data, []);
     await restoreBase();
@@ -573,8 +655,15 @@ try {
     await reply("toggle", /Backups for/);
     await reply("done", /disabled/);
     await reply("cancel", /Save/);
-    const globConfig = { ...baseConfig, cooldownSeconds: 30, patterns: { ...snapshots, "fixture-b/*": ["fixture-a/manual"] } };
-    assert.deepEqual((await rpc("save", { revision: (await rpc("read")).revision, config: globConfig })).config, globConfig);
+    const globConfig = {
+        ...baseConfig,
+        cooldownSeconds: 30,
+        patterns: { ...snapshots, "fixture-b/*": ["fixture-a/manual"] },
+    };
+    assert.deepEqual(
+        (await rpc("save", { revision: (await rpc("read")).revision, config: globConfig })).config,
+        globConfig,
+    );
     const original = await create("reviewer");
     fail.set("normal", 402);
     fail.set("second", 402);
@@ -593,10 +682,16 @@ try {
     await ask(manualPattern, ["manual", "second"]);
     assert.equal((await rpc("status", { sessionID: manualPattern })).preferred, "fixture-a/manual");
     const disabledPattern = { ...globConfig, disabled: { agents: [], providers: [], patterns: ["fixture-a/*"] } };
-    assert.deepEqual((await rpc("save", { revision: (await rpc("read")).revision, config: disabledPattern })).config, disabledPattern);
+    assert.deepEqual(
+        (await rpc("save", { revision: (await rpc("read")).revision, config: disabledPattern })).config,
+        disabledPattern,
+    );
     await ask(manualPattern, ["manual"], false);
     fail.clear();
-    assert.deepEqual((await rpc("save", { revision: (await rpc("read")).revision, config: globConfig })).config, globConfig);
+    assert.deepEqual(
+        (await rpc("save", { revision: (await rpc("read")).revision, config: globConfig })).config,
+        globConfig,
+    );
     // Both catalogs gain a model. Only the source should join automatically.
     child.kill();
     await once(child, "exit");
@@ -610,15 +705,28 @@ try {
     const catalog = await rpc("read");
     assert(catalog.models.some((m) => m.id === "new-backup"));
     assert.deepEqual(catalog.config.patterns, globConfig.patterns);
-    assert.deepEqual((await rpc("status", { sessionID: fresh })).chain, ["fixture-a/new-source", "fixture-b/second", "fixture-b/third"]);
+    assert.deepEqual((await rpc("status", { sessionID: fresh })).chain, [
+        "fixture-a/new-source",
+        "fixture-b/second",
+        "fixture-b/third",
+    ]);
     for (const name of ["new-source", "second", "third"]) fail.set(name, 402);
     await ask(fresh, ["new-source", "second", "third"], false);
-    console.log("Fallback: native tools, approval, cancellation, stale edits, forms, routing, recovery, compaction and patterns passed.");
+    console.log(
+        "Fallback: native tools, approval, cancellation, stale edits, forms, routing, recovery, compaction and patterns passed.",
+    );
 } catch (error) {
     if (log) console.error(log.replaceAll(password, "[redacted]"));
     const trace = await readFile(join(root, "data/opencode/log/opencode.log"), "utf8").catch(() => "");
-    console.error(trace.split("\n").filter((line) => /error|level=WARN/i.test(line)).slice(-5)
-        .join("\n").replaceAll(password, "[redacted]").slice(-1600));
+    console.error(
+        trace
+            .split("\n")
+            .filter((line) => /error|level=WARN/i.test(line))
+            .slice(-5)
+            .join("\n")
+            .replaceAll(password, "[redacted]")
+            .slice(-1600),
+    );
     throw error;
 } finally {
     if (child?.pid && child.exitCode === null && !child.signalCode) {
