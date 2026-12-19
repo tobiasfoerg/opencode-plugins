@@ -1,0 +1,35 @@
+name: Release Fallback
+
+on:
+  push:
+    tags: ['fallback-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fallback
+      - name: Publish tested archive and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archive="$GITHUB_REF_NAME.tar.gz"
+          sha256sum -c "$archive.sha256"
+          notes="$GITHUB_REF_NAME.md"
+          test -s "$notes"
+          printf "\nInstall: \`opencode plugin add '%s'\`\n" "github:$GH_REPO#$GITHUB_REF_NAME::path:plugins/fallback" >> "$notes"
+          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
+            --verify-tag --title "Fallback ${GITHUB_REF_NAME#fallback-}" --notes-file "$notes"

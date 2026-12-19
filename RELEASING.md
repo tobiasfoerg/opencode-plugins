@@ -56,8 +56,8 @@ these rules. Check the version and commit **before** pushing a tag.
    `plugins/fallback/CHANGELOG.md` under a new `## X.Y.Z` heading using
    `- ` bullets. Leave `## Unreleased` above it. Update the [plugin guide](plugins/fallback/README.md) examples and review
    any changes to provider routing, permissions or stored settings.
-2. Merge through a passing pull request. CI runs on pull requests, pushes to
-   `main` and `fallback-v*` tags. It type-checks, runs unit and Tear tests, packages the
+2. Merge through a passing pull request. [CI](.github/workflows/ci.yml) runs on
+   pull requests and pushes to `main`. It type-checks, runs unit and Tear tests, packages the
    plugin, and runs an isolated OpenCode server against the extracted archive.
 3. From a clean, up-to-date `main`, tag the reviewed commit. For example:
 
@@ -66,7 +66,8 @@ these rules. Check the version and commit **before** pushing a tag.
    git push origin fallback-v0.1.0
    ```
 
-4. The tag push repeats the checks and verifies the tag matches both manifests.
+4. Only a `fallback-v*` tag push starts [Release Fallback](.github/workflows/release.yml).
+   It calls CI again on the tagged commit and verifies the tag matches both manifests.
    The release job publishes the tested archive, SHA-256 checksum, installation
    command and version-specific changelog to GitHub Releases. Verify the tag install
    using the command in the release notes.
