@@ -41,10 +41,24 @@ docs: explain how to add a plugin
 
 ### Add a plugin
 
+Run `vp create plugin` from the workspace root. Choose `plugins/` as the parent, enter a lowercase kebab-case name (up to 64 characters), and select the features you need. Skip workspace dependencies to keep plugins independent.
+
+For a server-only plugin or a fully equipped example, respectively:
+
 ```sh
-vp run create-plugin sample-clock
-vp install
+vp create plugin --no-interactive -- --name sample-clock
+vp create plugin --no-interactive -- --name sample-dashboard --tui --gui --tools --rpc --tear
 pnpm --filter opencode-sample-clock verify
 ```
 
-Replace `sample-clock` with a unique lowercase name. The generator creates a server entry point, implementation, test, package metadata and documentation. Follow the [plugin layout](plugins/AGENTS.md), update the plugin’s README and changelog, and add it to the table above. Commit the updated workspace lockfile with the plugin.
+Every plugin starts with a server, a unit test, shared TypeScript settings, release scripts and documentation. Combine any of these flags after `--`:
+
+| Flag      | Adds                                                          |
+| --------- | ------------------------------------------------------------- |
+| `--tui`   | A terminal command that shows a status toast                  |
+| `--gui`   | A Rune window command, manifest and GUI TypeScript settings   |
+| `--tools` | A read-only native status tool                                |
+| `--rpc`   | A typed status method and public RPC contract                 |
+| `--tear`  | A generated-input test for server setup that runs with Vitest |
+
+Passing `--name` skips the feature questions. Vite+ installs dependencies and formats the new package. The [local generator](generators/plugin/) refuses existing directories and does not support `--transition`. Follow the [plugin layout](plugins/AGENTS.md), update the plugin’s README and changelog, and add it to the table above. Commit the updated workspace lockfile with the plugin.

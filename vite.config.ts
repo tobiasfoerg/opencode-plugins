@@ -1,6 +1,15 @@
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
+    create: {
+        templates: [
+            {
+                name: "plugin",
+                description: "OpenCode server plugin with optional TUI, Rune GUI, tools, RPC and Tear tests",
+                template: "./generators/plugin",
+            },
+        ],
+    },
     staged: {
         "*.{ts,mjs,js,json,md,yml,yaml}": "vp check --deny-warnings",
     },
