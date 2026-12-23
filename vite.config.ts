@@ -11,7 +11,8 @@ export default defineConfig({
         ],
     },
     staged: {
-        "*.{ts,mjs,js,json,md,yml,yaml}": "vp check --deny-warnings",
+        "*.{ts,mjs,js}": "vp check --deny-warnings",
+        "*.{json,md,yml,yaml}": "vp fmt --check",
     },
     fmt: {
         // Release Please writes its own Markdown spacing and bullet style.

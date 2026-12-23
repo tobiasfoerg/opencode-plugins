@@ -3,7 +3,7 @@
   "name": "opencode-plugins",
   "private": true,
   "description": "Plugins for OpenCode V2",
-  "packageManager": "pnpm@12.5.1",
+  "packageManager": "pnpm@12.10.1",
   "license": "MIT",
   "type": "module",
   "scripts": {
