@@ -15,6 +15,31 @@ export default Rpc.define({
     methods: {
         read: { input: { ...object, additionalProperties: false }, output: object },
         status: session,
+        report: {
+            ...session,
+            input: {
+                ...session.input,
+                properties: {
+                    ...session.input.properties,
+                    scope: { type: "string", enum: ["session", "project"] },
+                    range: { type: "string", enum: ["today", "7d", "30d", "custom"] },
+                    from: { type: "integer" },
+                    to: { type: "integer" },
+                },
+            },
+        },
+        reportChange: {
+            ...session,
+            input: {
+                ...session.input,
+                properties: {
+                    ...session.input.properties,
+                    enabled: { type: "boolean" },
+                    days: { type: "integer", minimum: 1, maximum: 90 },
+                    clear: { type: "boolean" },
+                },
+            },
+        },
         reset: session,
         save: {
             input: {

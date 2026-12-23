@@ -1,18 +1,52 @@
 import type { ToolEditor } from "@opencode/plugin/promise/tool";
 import { buildDraft } from "./configure.ts";
 import { suggestions } from "./suggestions.ts";
+import type { Report, ReportQuery } from "./report-types.ts";
 import type { Result, Save, Settings, Status } from "./types.ts";
 
 type Actions = {
     settings(input?: Save): Promise<Result<Settings>>;
     status(sessionID: string): Promise<Status>;
     approve(sessionID: string, summary: string, signal: AbortSignal): Promise<boolean>;
+    usage?(query: ReportQuery): Promise<Report>;
 };
 
 const empty = { type: "object", properties: {}, additionalProperties: false } as const;
 const output = (value: unknown) => ({ content: JSON.stringify(value) });
 
 export function registerTools(editor: ToolEditor, actions: Actions) {
+    editor.add({
+        name: "fallback_report",
+        options: { codemode: false },
+        description:
+            "Read-only aggregate Fallback usage report for the current session. Returns totals only, with no raw IDs or model/agent/fallback breakdown. No project-wide data.",
+        input: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                range: {
+                    type: "string",
+                    enum: ["today", "7d", "30d"],
+                    description: "Reporting window (default 7d).",
+                },
+            },
+        },
+        execute: async (raw: unknown, { sessionID }) => {
+            if (!actions.usage) return output({ error: "Fallback usage reporting is unavailable." });
+            const input = raw as { range?: "today" | "7d" | "30d" };
+            const report = await actions.usage({ sessionID, scope: "session", range: input.range ?? "7d" });
+            const {
+                models: _models,
+                agents: _agents,
+                fallbacks: _fallbacks,
+                since: _since,
+                gaps: _gaps,
+                days: _days,
+                ...totals
+            } = report;
+            return output({ ...totals, enabledByDefault: true });
+        },
+    });
     editor.add({
         name: "fallback_status",
         options: { codemode: false },

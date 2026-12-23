@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Open **Fallback: Reports** in Rune or run `/fallback report` to see model and agent usage, retry outcomes and recovery times. The `fallback_report` tool shares session totals with the model.
+- **Privacy change:** local report collection starts by default in each project directory and workspace unless previously disabled. Turn it off or clear history in **Fallback: Reports**. The server keeps up to 2,048 observations for 30 days by default, including model and agent names, usage and outcomes. Reports do not record prompts, replies, credentials or raw provider errors. There is no backfill or external telemetry.
+- Rune requests `workspace-write` for user-initiated CSV and JSON exports through Save As. Exported reports include model and agent names.
 - Speed up suggestion generation, model matching and editor updates on large catalogs.
 - Share concurrent model lookups, skip unused catalogs when no rules or pins exist, and keep prompts and settings reads ordered across projects.
 - Return the revision and rules committed by each save even if another editor saves immediately afterward.

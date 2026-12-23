@@ -37,7 +37,8 @@ Keep existing plugins and configure Fallback only once.
 
 OpenCode loads the server, terminal commands and Rune editor from this one
 entry. Approve the GUI plugin in Rune when prompted. It requests `server-rpc`
-to read and save settings. The plugin ships with no model assignments.
+to read and save settings and `workspace-write` for the report Save As dialog.
+The plugin ships with no model assignments.
 Run `/fallback show` to verify installation, then `/fallback init` to choose
 backups. **Each provider you approve can receive conversation context and
 charge for requests.** Saved settings apply across projects on that server.
@@ -97,6 +98,9 @@ batch selection. The cooldown is shared across rules and defaults to 600 seconds
 
 ## Use
 
+- **`/fallback report [today|7d|30d]`** posts a session summary without
+  starting a model turn or asking for confirmation. The default is seven
+  calendar days including today. Local collection is on by default.
 - **`/fallback show`** posts one read-only notice with the global configuration:
   every configured agent, model pattern and provider default, including disabled
   rules, ordered models, variants and the shared cooldown. It opens no form
@@ -136,16 +140,70 @@ Saved settings apply across projects using the plugin on that server. If
 another client has saved changes since you opened the editor, reload before
 saving again.
 
+## Reports
+
+Collection starts when the plugin loads, before you open Reports. New and
+existing project directories without a saved choice default to on. A saved
+opt-out persists across reloads. Open **Fallback: Reports** in Rune with a
+session selected to pause or resume collection for its workspace and project
+directory. Clearing history leaves collection and retention unchanged. The default
+view covers only the selected session. Choose **Project** explicitly to include
+other sessions and subagents in the same project directory on that server.
+There is no server-wide view or transcript backfill.
+In a named workspace, Reports requires the host to identify the session's
+workspace. If that information is missing, Reports refuses access.
+
+Choose today, seven days, thirty days or a custom date range. Presets use the
+server's calendar. **Overview** shows coverage and execution outcomes.
+**Models** groups observed steps by provider/model and variant alongside the
+session selection observed at execution start, when available. **Agents**
+separates child sessions from top-level work. **Fallbacks** groups decisions
+by agent, source, destination and sanitized reason. CSV and JSON exports use
+Rune's local Save As dialog (`workspace-write`) only when you request them.
+Exports contain aggregate rows, including model and agent names.
+
+- A hop is a plugin retry decision. Exhausted chains, native retries,
+  non-plugin model selections and cooldown recoveries have separate counts.
+  An execution with multiple decisions counts once in the recovery denominator.
+- Verified recovery requires a scheduled retry, a matching successful backup
+  step and a successful execution. Recovery time measures the interval from
+  the first observed fallback decision to the completed backup step. Failed,
+  interrupted, pending and unverified outcomes do not count as recovered.
+- Steps count observed model starts. Usage sums reported input, output,
+  reasoning and cache tokens and reported USD costs. Sample counts indicate
+  partial data. Missing values and all-zero usage placeholders are unavailable.
+  Title generation, compaction and other auxiliary calls are excluded.
+  These figures are not a billing record.
+
+Report history uses separate native plugin storage on the selected server.
+It retains up to 2,048 observations per project directory for 30 days by
+default (adjustable from 1 to 90 days). Pruning runs on access. Disable
+collection to pause it or clear history independently of routing and cooldowns.
+Observed session deletions remove that session's history. Coverage can be
+incomplete across restarts, disabled periods, storage errors or eviction.
+The plugin stores pseudonymous identifiers, times, model and agent identifiers,
+usage and outcome metadata. It sends no analytics and stores no report copies
+of prompts, replies, titles, paths, credentials or provider error text.
+Clearing history does not remove exports or summaries you requested in the
+session timeline. `/fallback report` puts totals in the notice description;
+the model-facing text only says that a report was displayed.
+
+The read-only `report` RPC accepts `sessionID`, optional `scope` (`session`
+or `project`) and `range` (`today`, `7d`, `30d` or `custom`). Custom windows
+take `from` inclusive and `to` exclusive in Unix milliseconds. `reportChange`
+manages collection, retention and clearing separately.
+
 ## Ask OpenCode to change settings
 
 For example: “Keep each OpenAI model as the primary. Use the models matching
 `opencode/*-free` as backups and show me the order before saving.”
 
-The plugin registers three native tools. No separate MCP server is needed.
+The plugin registers four native tools. No separate MCP server is needed.
 
 | Tool                 | Purpose                                                                           |
 | -------------------- | --------------------------------------------------------------------------------- |
 | `fallback_status`    | Inspect the calling session’s selection, rule, last failure and cooldowns.        |
+| `fallback_report`    | Share only session totals and coverage with the model; no breakdowns or IDs.      |
 | `fallback_settings`  | Read saved rules, agents, available models and variants, and unsaved suggestions. |
 | `fallback_configure` | Propose a batch of rule changes and an optional shared cooldown.                  |
 

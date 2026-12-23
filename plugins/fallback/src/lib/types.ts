@@ -1,3 +1,5 @@
+import type { Report, ReportChange, ReportQuery } from "./report-types.ts";
+
 export type Rules = Record<string, string[]>;
 export type Scope = "agents" | "providers" | "patterns";
 export type Config = {
@@ -32,6 +34,8 @@ export type Status = {
     diagnostics?: string[];
 };
 export type Methods = {
+    report: { input: ReportQuery; output: Report };
+    reportChange: { input: ReportChange; output: Report };
     read: { input: Record<string, never>; output: Settings };
     save: { input: Save; output: Settings };
     status: { input: { sessionID: string }; output: Status };

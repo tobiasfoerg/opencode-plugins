@@ -5,6 +5,9 @@ import { available, catalog, chainFor, format, key, object, parseRef, recover, r
 import { isStored, ref, routeKey, serverRoutes, type Selection, type Session } from "./server-routes.ts";
 import { createServerCatalog, sameCatalog } from "./server-catalog.ts";
 import { serverRetry } from "./server-retry.ts";
+import { reports } from "./server-reports.ts";
+import { reportText } from "./report-view.ts";
+import type { ReportQuery, ReportChange } from "./report-types.ts";
 import { diagnostics, isDisabled } from "./rules.ts";
 import { configGeneration, configStore } from "./config.ts";
 import { fallbackCommand, globalReport } from "./command.ts";
@@ -224,18 +227,24 @@ export default Plugin.define({
         // The built-in config plugin creates custom agents *after* user plugin
         // setup. Register once the catalog settles (or at first use).
         const controller = new AbortController();
+        const history = reports(ctx, controller.signal, defaultModel);
         const command = fallbackCommand(ctx.session.form, {
             settings,
             status,
             reset,
-            async report(sessionID) {
-                // The description is the timeline notice. Keep the configuration
+            async report(sessionID, range) {
+                // Only the description contains the requested data. Keep it
                 // out of the model-facing text and leave idle sessions asleep.
+                const description = !range
+                    ? globalReport((await readConfig()).config)
+                    : range === "today" || range === "7d" || range === "30d"
+                      ? reportText(await history.read({ sessionID, range }), "Summary")
+                      : "Use /fallback report [today|7d|30d].";
                 await ctx.session.synthetic({
                     sessionID,
                     resume: false,
-                    text: "Fallback configuration displayed. No action required.",
-                    description: globalReport((await readConfig()).config),
+                    text: `Fallback ${range ? "report" : "configuration"} displayed. No action required.`,
+                    description,
                 });
             },
         });
@@ -243,12 +252,14 @@ export default Plugin.define({
         // be waiting for a switch to finish before they save settings.
         async function watchSwitches() {
             const events = ctx.event.subscribe({ types: ["session.model.selected"], signal: controller.signal });
-            for await (const { data } of events) {
+            for await (const { data, id, created } of events) {
                 const { sessionID, model, previous } = data;
                 const change = switching.get(sessionID);
                 if (change?.target === format(model)) {
                     change.confirm(previous);
-                } else if (previous) {
+                } else {
+                    history.mark(sessionID, "manual", id, created);
+                    if (!previous) continue;
                     // A prompt already in the session queue must see this
                     // transition before the queued recovery write can run.
                     remember(sessionID, format(previous));
@@ -284,6 +295,7 @@ export default Plugin.define({
                     );
                 } else if (event.type === "session.deleted") {
                     const id = event.data.sessionID;
+                    history.remove(id);
                     await command.cancel(id);
                     await serialize(id, () => {
                         reached.delete(id);
@@ -301,7 +313,7 @@ export default Plugin.define({
         await ctx.command.transform((editor) => {
             editor.add({
                 name: "fallback",
-                description: "Model fallback: show, init, edit [agent or pattern] or reset",
+                description: "Model fallback: report [today|7d|30d], show, init, edit [agent or pattern] or reset",
                 execute: command.execute,
             });
         });
@@ -391,6 +403,14 @@ export default Plugin.define({
         }
 
         const registration = await ctx.rpc.register(rpc, {
+            report: async (input) => {
+                if (!object(input) || typeof input.sessionID !== "string") throw new Error("Missing session ID.");
+                return history.read(input as ReportQuery);
+            },
+            reportChange: async (input) => {
+                if (!object(input) || typeof input.sessionID !== "string") throw new Error("Missing session ID.");
+                return history.change(input as ReportChange);
+            },
             read: () => settings(),
             save: async (input) => {
                 if (!object(input) || typeof input.revision !== "string") return { error: "Missing revision." };
@@ -414,7 +434,9 @@ export default Plugin.define({
                 console.warn("fallback: could not deliver switch notification.");
             });
         }
-        await ctx.tool.transform((editor) => registerTools(editor, { settings, status, approve: command.approve }));
+        await ctx.tool.transform((editor) =>
+            registerTools(editor, { settings, status, usage: history.read, approve: command.approve }),
+        );
 
         async function onPrompt(
             sessionID: string,
@@ -520,6 +542,7 @@ export default Plugin.define({
             });
             if (!applied) throw new Unavailable("Session selection changed. Retry with your selected model.");
             if (!reset && route && route.target !== target) {
+                if (route.failed[key(next)] && target === preferred) history.mark(sessionID, "cooldown");
                 await notify({
                     sessionID,
                     agent,
@@ -578,6 +601,7 @@ export default Plugin.define({
         }
 
         const { retry } = serverRetry({
+            observe: history.hop,
             inactive,
             primary,
             inventory: retryCatalog,

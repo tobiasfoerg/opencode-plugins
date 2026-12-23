@@ -12,6 +12,15 @@ type Dependencies = {
     selection: (sessionID: string, info: Session) => Promise<Selection>;
     select: (sessionID: string, info: Session, stored: Stored | undefined, route: Route) => Promise<boolean>;
     notify: (notice: SwitchNotice) => Promise<void>;
+    observe?: (
+        id: string,
+        agent: string,
+        from: string,
+        to: string | null,
+        reason: string,
+        attempt: number,
+        at: number,
+    ) => void;
 };
 
 export function serverRetry(deps: Dependencies) {
@@ -58,8 +67,10 @@ export function serverRetry(deps: Dependencies) {
         // A failed switch or interrupted write must also veto a native retry.
         event.decision = { retry: false };
         const applied = await select(sessionID, info, stored, next);
-        if (!applied || !choice.target) return;
-        event.decision = { retry: true, delay: 0 };
+        if (!applied) return;
+        if (choice.target) event.decision = { retry: true, delay: 0 };
+        deps.observe?.(sessionID, agent, currentRef, choice.target || null, reason, event.attempt, at);
+        if (!choice.target) return;
         return { sessionID, agent, from: currentRef, to: next.target, reason };
     }
 
