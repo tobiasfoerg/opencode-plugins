@@ -14,6 +14,8 @@ export default defineConfig({
         "*.{ts,mjs,js,json,md,yml,yaml}": "vp check --deny-warnings",
     },
     fmt: {
+        // Release Please writes its own Markdown spacing and bullet style.
+        ignorePatterns: ["plugins/*/CHANGELOG.md"],
         singleQuote: false,
         tabWidth: 4,
         printWidth: 120,

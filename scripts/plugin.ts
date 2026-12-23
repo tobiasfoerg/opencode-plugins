@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { releaseNotes } from "./selection.ts";
 
 const [, , command, target = "--all", ...extra] = process.argv;
 assert.ok(!extra.length && ["package", "verify", "verify-package"].includes(command), "Expected one plugin or tag");
@@ -68,11 +69,8 @@ function run(name: string) {
         const source = resolve(root, file);
         assert.ok(lstatSync(source).isFile() && realpathSync(source) === source, `Expected regular file: ${file}`);
     }
-    const section = read("CHANGELOG.md")
-        .split(/^## /m)
-        .find((text) => text.startsWith(`${pkg.version}\n`));
-    assert.ok(section && /^- /m.test(section), `Missing changelog entries for ${tag}`);
-    const body = section.slice(pkg.version.length).trim() + "\n";
+    const body = releaseNotes(read("CHANGELOG.md"), name, pkg.version);
+    assert.ok(body, `Missing or ambiguous changelog entries for ${tag}`);
     const entries = files.map((file) => `${name}/${file}`);
     if (command === "package") {
         mkdirSync("dist", { recursive: true });

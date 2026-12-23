@@ -9,7 +9,47 @@ A plugin lives in `plugins/<slug>/`. Its release tag is
 `fallback-v0.1.0`. The slug must be lowercase kebab-case, the package name must
 be `opencode-<slug>`, and the same version must appear in the plugin's
 `package.json`, its `src/plugin.toml` when it has a Rune GUI, and a populated
-`## X.Y.Z` section in its changelog.
+version section in its changelog. Keep the root workspace private and unversioned.
+
+## Release pull requests
+
+[Release Please](.github/workflows/release-please.yml) proposes changes on
+pushes to `main`. It reads the [package list](release-please-config.json) and
+[versions](.release-please-manifest.json) through GitHub. It never checks out
+or runs project code. The pinned action uses `GITHUB_TOKEN` with contents and
+pull request write access. `skip-github-release: true` leaves tags and
+publication to the separate [Release workflow](.github/workflows/release.yml).
+
+**Activation:** the owner must allow GitHub Actions to create pull requests
+under Settings → Actions → General → Workflow permissions. Keep the default
+token read-only. `scripts/protect-github.sh --apply` turns that permission
+off again. If it is disabled, use a human-authored release PR with the same
+files and checks. No extra secret is needed.
+
+1. Squash with the reviewed Conventional Commit title. Files determine the
+   plugin; the scope alone doesn't. `fix` proposes a patch, `feat` a minor
+   release and a breaking change a major release. Review any `Release-As`
+   trailer before merge. The initial Fallback baseline is `fallback-v0.1.0`;
+   the bootstrap SHA limits history only when a release or tag is missing.
+2. Review the separate `chore(<slug>): release X.Y.Z` PR. Confirm the manifest,
+   plugin package, optional GUI version and changelog agree. Move any relevant
+   `Unreleased` bullets into the generated section, especially changes from
+   before Conventional Commits. Check permissions, privacy and install examples.
+   Recheck manual edits after the bot updates its branch.
+3. Inspect the diff before approving workflow runs. GitHub may hold
+   `GITHUB_TOKEN` PR events for approval or suppress recursive runs. If `check`
+   is missing, a maintainer can close and reopen the PR to trigger read-only
+   CI. Require the current head to pass and the owner to review it. Never use
+   `pull_request_target` to execute proposed code. Squash only after approval.
+
+## Register a plugin
+
+Publish the scaffold's reviewed first version using the tag procedure below.
+Then add `plugins/<slug>` with the published version to the manifest and
+`{ "component": "<slug>" }` under that path in `packages`. For Rune plugins
+copy Fallback's `extra-files` mapping for `src/plugin.toml`. Leave the
+workspace root out. Registering after publication gives each plugin a real
+starting tag and avoids a second initial bump.
 
 ## First publication
 
@@ -111,19 +151,17 @@ never publishes anything.
 
 ## Cut a release
 
-1. Set the same `X.Y.Z` version in `plugins/<slug>/package.json` and, when the
-   plugin has a GUI, `plugins/<slug>/src/plugin.toml`. Move `Unreleased` entries
-   in `plugins/<slug>/CHANGELOG.md` under a new `## X.Y.Z` heading using
-   `- ` bullets. Leave `## Unreleased` above it. Update the plugin's `README.md`
-   examples and review any changes to permissions or stored settings.
+1. Check the reviewed release PR or first publication. The packager accepts
+   `## X.Y.Z` and Release Please's dated compare headings. It extracts only
+   the matching section and normalizes `* ` bullets to `- ` for publication.
 2. Run `vp run verify` from the repository root to verify the repository and
    every plugin locally, or `pnpm --filter opencode-<slug> verify` for just the
    plugin. Merge through a passing pull request.
-3. From a clean, up-to-date `main`, create an annotated tag on the reviewed
-   commit. For example:
+3. After separate publication approval, verify the exact merge SHA on
+   `main` and sign the tag on that commit. For example:
 
    ```sh
-    git tag -s sample-clock-v0.1.0 -m "Sample Clock 0.1.0"
+    git tag -s sample-clock-v0.1.0 "$reviewed_sha" -m "Sample Clock 0.1.0"
     git push origin sample-clock-v0.1.0
    ```
 
@@ -139,6 +177,11 @@ never publishes anything.
    the GitHub Release with `gh release create --verify-tag`. It does not check
    out or rebuild the code. Verify the tag install using the command in the
    release notes.
+6. Confirm the release URL and tag commit, download both assets and check
+   `shasum -a 256 -c <tag>.tar.gz.sha256`. Only then remove `autorelease: pending`
+   from the merged release PR and mark it `autorelease: tagged`. A merged PR
+   left pending blocks new release PRs across the repository. The next `main`
+   push uses the published version as its baseline.
 
 The release archive is named `<slug>-v<X.Y.Z>.tar.gz` and extracts to a single
 `<slug>/` directory containing `package.json` and the paths matched by the

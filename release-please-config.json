@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.13.1/schemas/config.json",
+  "release-type": "node",
+  "separate-pull-requests": true,
+  "include-component-in-tag": true,
+  "include-v-in-tag": true,
+  "tag-separator": "-",
+  "component-no-space": true,
+  "pull-request-title-pattern": "chore(${component}): release ${version}",
+  "ignore-pull-request-overrides": true,
+  "bootstrap-sha": "27305c0e049cc23e309316c20fe60b6b5650f1c6",
+  "packages": {
+    "plugins/fallback": {
+      "component": "fallback",
+      "extra-files": [{ "type": "toml", "path": "src/plugin.toml", "jsonpath": "$.version" }]
+    }
+  }
+}
