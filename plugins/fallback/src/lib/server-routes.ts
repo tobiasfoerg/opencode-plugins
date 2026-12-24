@@ -1,5 +1,5 @@
 import type { Cooldowns, LastFailure, ModelRef } from "./types.ts";
-import { format, object, parseRef } from "./chains.ts";
+import { cleanAttempted, format, object, parseRef } from "./chains.ts";
 
 export type Route = {
     agent: string;
@@ -10,6 +10,7 @@ export type Route = {
     manual: boolean;
     failed: Cooldowns;
     lastFailure?: LastFailure;
+    attempted?: string[];
 };
 export type Stored = { target: string; routes: Route[] };
 export type Selection = { stored?: Stored; route?: Route; manual?: ModelRef };
@@ -45,8 +46,31 @@ function isRoute(value: unknown): value is Route {
             (object(value.lastFailure) &&
                 typeof value.lastFailure.model === "string" &&
                 typeof value.lastFailure.reason === "string" &&
-                typeof value.lastFailure.at === "number"))
+                typeof value.lastFailure.at === "number")) &&
+        (value.attempted === undefined ||
+            (Array.isArray(value.attempted) && value.attempted.every((ref) => typeof ref === "string")))
     );
+}
+
+function normalizeRoute(route: Route): Route {
+    let next = route;
+    // Old versions persisted the HTTP status even when the provider sent a
+    // usage-limit event in a 200 response.
+    if (next.lastFailure?.reason === "HTTP 200") {
+        next = { ...next, lastFailure: { ...next.lastFailure, reason: "Usage limit reached" } };
+    }
+    if (next.attempted === undefined) return next;
+    const attempted = cleanAttempted(next.attempted);
+    const { attempted: _, ...rest } = next;
+    return attempted.length ? { ...rest, attempted } : rest;
+}
+
+// Old routes recorded failures before attempted models were stored. Treat
+// their known failures and endpoints as attempted until a new prompt resets.
+export function routeAttempted(route: Route | undefined): string[] {
+    if (!route) return [];
+    if (route.attempted) return cleanAttempted(route.attempted);
+    return cleanAttempted([...Object.keys(route.failed ?? {}), route.target, route.preferred]);
 }
 
 export function isStored(value: unknown): value is Stored {
@@ -70,13 +94,14 @@ export function serverRoutes(deps: Dependencies) {
                 ? value.pending
                 : value;
         if (!isStored(record)) return { manual: info.model };
-        const stored: Stored = { target: record.target, routes: record.routes };
+        const stored: Stored = { target: record.target, routes: record.routes.map(normalizeRoute) };
         // A new pin belongs to the active agent. Keep everyone else's routes.
         if (info.model && format(info.model) !== stored.target) return { stored, manual: info.model };
         return { stored, route: stored.routes.find((route) => route.agent === info.agent) };
     }
 
-    async function select(sessionID: string, info: Session, stored: Stored | undefined, next: Route) {
+    async function select(sessionID: string, info: Session, stored: Stored | undefined, input: Route) {
+        const next = normalizeRoute(input);
         const others = (stored?.routes || []).filter((route) => route.agent !== next.agent);
         const updated = { target: next.target, routes: [next, ...others] };
         const key = routeKey(sessionID);

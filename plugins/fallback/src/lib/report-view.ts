@@ -38,7 +38,7 @@ export function reportText(r: Report, section: Section | "Summary" = "Overview")
             const lines = [
                 `Fallback report · ${r.scope}`,
                 `${new Date(r.from).toLocaleDateString()} – ${new Date(r.to - 1).toLocaleDateString()}`,
-                `Executions: ${r.executions} · Affected executions: ${r.affected}`,
+                `Executions: ${r.executions} · Blocked: ${r.blocked} · Affected executions: ${r.affected}`,
             ];
             if (r.affected) {
                 lines.push(

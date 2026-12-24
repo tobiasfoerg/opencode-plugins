@@ -23,7 +23,15 @@ let failSummary = false;
 let retryAfter;
 let budget;
 let beforeBackup;
+const policyEvents = [];
+let filtered;
 const stub = createServer(async (req, res) => {
+    if (req.url === "/policy-event") {
+        let data = "";
+        for await (const chunk of req) data += chunk;
+        policyEvents.push(JSON.parse(data));
+        return res.end();
+    }
     if (req.url === "/before-backup") {
         const edit = beforeBackup;
         beforeBackup = undefined;
@@ -66,10 +74,13 @@ const stub = createServer(async (req, res) => {
         if (reply) toolResult = reply.content;
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
-    const answer = toolCall ? { tool_calls: [toolCall] } : { content: `Answer: ${model}` };
+    const filter = model === filtered && body.tools?.length && JSON.stringify(body.messages).includes(prompt);
+    const answer = toolCall
+        ? { tool_calls: [toolCall] }
+        : { content: filter ? "raw-fixture cyber_policy" : `Answer: ${model}` };
     for (const [delta, finish_reason] of [
         [{ role: "assistant", ...answer }, null],
-        [{}, toolCall ? "tool_calls" : "stop"],
+        [{}, filter ? "content_filter" : toolCall ? "tool_calls" : "stop"],
     ]) {
         const data = {
             id: "chatcmpl-demo",
@@ -119,6 +130,24 @@ try {
         export default Plugin.define({
             id: "pause-backup",
             async setup(ctx) {
+                const observe = (kind,sessionID,error,finish) => fetch("http://127.0.0.1:${stubPort}/policy-event", {
+                    method:"POST",body:JSON.stringify({kind,sessionID,type:error?.type,status:error?.status,finish})
+                });
+                await ctx.session.hook("retry", async event => {
+                    if(event.error.type==="provider.content-filter") await observe("retry",event.sessionID,event.error);
+                });
+                void (async () => {
+                    let replayed=false;
+                    for await (const event of ctx.event.subscribe({types:["session.execution.failed","session.step.failed","session.inbox.enqueued"]})) {
+                        const {sessionID,item,inboxID,error}=event.data;
+                        if(error?.type==="provider.content-filter") await observe(event.type,sessionID,error,event.data.finish);
+                        if(!replayed && item?.type==="synthetic" && item.payload.description?.includes("provider’s content policy")){
+                            replayed=true;
+                            await ctx.session.synthetic({sessionID,id:inboxID,...item.payload,resume:false});
+                            await observe("replayed",sessionID);
+                        }
+                    }
+                })();
                 await ctx.session.hook("experimental.model.resolve", async event => {
                     if (event.kind === "primary" && event.model.id === "second") {
                         await fetch("http://127.0.0.1:${stubPort}/before-backup");
@@ -143,7 +172,7 @@ try {
             ]),
         ),
     });
-    const options = { agents: { helper: ["fixture-a/manual"] } };
+    const options = { agents: { helper: ["fixture-a/manual"] }, reports: { days: 30 } };
     await writeFile(
         join(config, "opencode.json"),
         JSON.stringify({
@@ -220,6 +249,7 @@ try {
     const read = await rpc("read");
     assert(!read.error, read.error);
     assert.deepEqual(read.config.agents, options.agents);
+    assert.equal(read.sources["agents:helper"], "options");
     assert(read.agents.includes("build"));
     assert(read.agents.includes("helper"));
     assert.equal(read.agentModels.reviewer, "fixture-a/normal#fast");
@@ -236,6 +266,7 @@ try {
     };
     const saved = await rpc("save", { revision: read.revision, config: rules });
     assert.deepEqual(saved.config, rules, saved.error);
+    assert.equal(saved.sources["agents:helper"], "ui");
     assert.match((await rpc("save", { revision: read.revision, config: rules })).error, /Reload/);
     child.kill();
     await once(child, "exit");
@@ -269,6 +300,9 @@ try {
         }
     }
     const recording = recordNotices();
+    // On an earlier assertion failure the server closes this stream during cleanup.
+    // Keep the original assertion visible; the normal path awaits recording below.
+    void recording.catch(() => {});
     const create = async (agent, id, parentID) =>
         (
             await api("session", {
@@ -415,12 +449,40 @@ try {
         }
         throw new Error("No successful idle marker. Calls: " + calls.join(", "));
     }
+    async function syntheticItems(id) {
+        const inbox = (await api(`session/${id}/inbox`)).data;
+        const delivered = (await api(`session/${id}/message`)).data;
+        return [
+            ...new Map(
+                [...inbox, ...delivered]
+                    .filter((item) => item.type === "synthetic")
+                    .map((item) => [item.id, { id: item.id, payload: item.payload ?? item }]),
+            ).values(),
+        ];
+    }
+    async function waitSynthetic(id, predicate, count = 1) {
+        for (let i = 0; i < 80; i++) {
+            const matching = (await syntheticItems(id)).filter(({ payload }) => predicate(payload));
+            if (matching.length >= count) {
+                assert.equal(matching.length, count);
+                return matching.map(({ id, payload }) => ({ id, ...payload }));
+            }
+            await wait(25);
+        }
+        throw new Error(`Missing synthetic notice on ${id}`);
+    }
     fail.set("first", 429);
     fail.set("second", 503);
     const id = await create();
     assert.equal((await rpc("status", { sessionID: id })).agent, "build");
     await ask(id, ["first", "second", "third"]);
     assert.equal(variants[1], "fast");
+    const [successNotice] = await waitSynthetic(id, ({ description }) =>
+        description?.startsWith("Automatic fallback succeeded for build:"),
+    );
+    assert.match(successNotice.description, /fixture-b\/second#fast → fixture-b\/third · HTTP 503/);
+    assert.equal(successNotice.text, "Automatic fallback succeeded. No action required.");
+    assert(!JSON.stringify(successNotice).includes("Fixture provider error"));
     assert(tools.has("fallback_status"), `Server status tool missing: ${[...tools].join(", ")}`);
     assert(tools.has("fallback_settings"));
     assert(tools.has("fallback_configure"));
@@ -479,7 +541,7 @@ try {
     await ask(id, ["normal"]);
     assert.equal((await rpc("status", { sessionID: id })).preferred, null);
     const cross = { ...rules, providers: { ...rules.providers, "fixture-a": ["fixture-b/second", "fixture-b/third"] } };
-    assert.deepEqual((await rpc("save", { revision: saved.revision, config: cross })).config, cross);
+    assert.deepEqual((await rpc("save", { revision: (await rpc("read")).revision, config: cross })).config, cross);
     fail.set("second", 402);
     await ask(await create("plan"), ["second", "third"]);
     requestTool = { id: "call_fallback_status", name: "fallback_status", input: {} };
@@ -947,6 +1009,22 @@ try {
         { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "HTTP 503", count: 1 },
         { agent: "helper", from: "fixture-a/manual#fast", to: "fixture-b/third", reason: "HTTP 429", count: 1 },
     ]);
+    // A verified parent receives one actionable exhaustion notice for its child.
+    const noticeParent = await create("build");
+    const noticeChild = await create("build", undefined, noticeParent);
+    for (const name of ["first", "second", "third"]) fail.set(name, 402);
+    await ask(noticeChild, ["first", "second", "third"], false);
+    const [childNotice] = await waitSynthetic(noticeChild, ({ description }) =>
+        description?.startsWith("Fallback exhausted for build:"),
+    );
+    assert.match(childNotice.description, /Quota exceeded/);
+    const [parentAlert] = await waitSynthetic(noticeParent, ({ description }) =>
+        description?.startsWith(`Child session ${noticeChild}`),
+    );
+    assert.match(parentAlert.description, /fallback exhausted/);
+    assert.match(parentAlert.description, /Open that session or check \/fallback status/);
+    assert.doesNotMatch(JSON.stringify([childNotice, parentAlert]), /Fixture provider error|raw-fixture/);
+    fail.clear();
     // The report tool returns aggregate totals only, scoped to the calling session.
     const toolReport = await runTool("fallback_report", { range: "7d" });
     assert.equal(toolReport.scope, "session");
@@ -965,6 +1043,7 @@ try {
         "hops",
         "recovered",
         "failed",
+        "blocked",
         "interrupted",
         "unknown",
         "recoveryMs",
@@ -1040,9 +1119,9 @@ try {
     assert.equal(exhaustedReport.tokenSamples, 0);
     assert.equal(exhaustedReport.costSamples, 0);
     assert.deepEqual(exhaustedReport.fallbacks, [
-        { agent: "build", from: "fixture-a/first", to: "fixture-b/second#fast", reason: "HTTP 402", count: 1 },
-        { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "HTTP 402", count: 1 },
-        { agent: "build", from: "fixture-b/third", to: null, reason: "HTTP 402", count: 1 },
+        { agent: "build", from: "fixture-a/first", to: "fixture-b/second#fast", reason: "Quota exceeded", count: 1 },
+        { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "Quota exceeded", count: 1 },
+        { agent: "build", from: "fixture-b/third", to: null, reason: "Quota exceeded", count: 1 },
     ]);
     await api(`session/${exhaustedID}/model`, { model: { providerID: "fixture-a", id: "manual" } });
     const manual = await report(
@@ -1051,6 +1130,77 @@ try {
     );
     assert.equal(manual.steps, 3);
     assert.equal(manual.executions, 1);
+    async function policyNotices(id, count) {
+        for (let i = 0; i < 60; i++) {
+            const inbox = (await api(`session/${id}/inbox`)).data;
+            const delivered = (await api(`session/${id}/message`)).data;
+            const items = [
+                ...new Map(
+                    [...inbox, ...delivered]
+                        .filter(
+                            (item) =>
+                                item.type === "synthetic" &&
+                                (item.payload ?? item).description?.includes("provider’s content policy"),
+                        )
+                        .map((item) => [item.id, item.payload ?? item]),
+                ).values(),
+            ];
+            if (items.length >= count) {
+                assert.equal(items.length, count);
+                assert.doesNotMatch(JSON.stringify(items), /cyber_policy|raw-fixture/);
+                return items;
+            }
+            await wait(25);
+        }
+        throw new Error("Missing policy notice");
+    }
+    async function block(id, model) {
+        const before = await rpc("status", { sessionID: id });
+        filtered = model;
+        await ask(id, [model], false);
+        filtered = undefined;
+        assert.deepEqual(await rpc("status", { sessionID: id }), before);
+        assert.deepEqual(calls, [model]);
+    }
+    const policyID = await create("build");
+    await block(policyID, "first");
+    const [noticeBlocked] = await policyNotices(policyID, 1);
+    assert.match(noticeBlocked.description, /^Blocked/);
+    for (let i = 0; i < 60 && !policyEvents.some((e) => e.kind === "replayed"); i++) await wait(25);
+    assert(
+        policyEvents.some((e) => e.kind === "replayed" && e.sessionID === policyID),
+        "Missing inbox replay",
+    );
+    const observations = policyEvents.filter((e) => e.sessionID === policyID && e.kind !== "replayed");
+    assert.deepEqual(
+        observations.map((e) => e.kind).sort((a, b) => a.localeCompare(b)),
+        ["retry", "session.execution.failed", "session.step.failed"],
+    );
+    assert(observations.every((e) => e.type === "provider.content-filter"));
+    const policyReport = await report({ sessionID: policyID }, (value) => value.blocked === 1);
+    assert.doesNotMatch(JSON.stringify(policyReport), /cyber_policy|raw-fixture/);
+    assert.deepEqual(
+        [
+            policyReport.executions,
+            policyReport.steps,
+            policyReport.hops,
+            policyReport.failed,
+            policyReport.nativeRetries,
+            policyReport.cooldown,
+        ],
+        [1, 1, 0, 0, 0, 0],
+    );
+    const parent = await create("build");
+    const policyChild = await create("helper", undefined, parent);
+    await block(policyChild, "manual");
+    await policyNotices(policyChild, 1);
+    const [parentNotice] = await policyNotices(parent, 1);
+    assert.match(parentNotice.description, /^A subagent/);
+    await policyNotices(policyID, 1);
+    assert.equal((await rpc("report", { sessionID: policyID })).executions, 1);
+    await block(policyID, "first");
+    await policyNotices(policyID, 2);
+    await report({ sessionID: policyID }, (value) => value.blocked === 2 && value.executions === 2);
     // Always disable and clear the isolated report history at the end.
     await rpc("reportChange", { sessionID: tracked, enabled: false, days: 12 });
     const cleared = await rpc("reportChange", { sessionID: tracked, clear: true });
@@ -1061,6 +1211,13 @@ try {
     assert.equal(cleared.executions, 0);
     assert.equal(cleared.affected, 0);
     assert.deepEqual(cleared.fallbacks, []);
+    const privateID = await create("build");
+    await block(privateID, "first");
+    await policyNotices(privateID, 1);
+    assert.equal((await rpc("report", { sessionID: privateID })).executions, 0);
+    console.log(
+        "HTTP 200 content filter: retry hook, failed step and failed execution observed; one notice per block and verified parent, inbox replay deduplicated, opt-out preserved.",
+    );
     child.kill();
     await once(child, "exit");
     await start();
@@ -1071,6 +1228,29 @@ try {
     assert.equal(empty.steps, 0);
     assert.equal(empty.executions, 0);
     assert.deepEqual(empty.agents, []);
+    assert.equal(empty.enabledSource, "override");
+    const retention = await rpc("reportChange", { sessionID: tracked, resetOverrides: ["days"] });
+    assert.equal(retention.enabled, false);
+    assert.equal(retention.days, 30);
+    assert.equal(retention.daysSource, "options");
+    const currentSettings = await rpc("read");
+    const inherited = await rpc("save", {
+        revision: currentSettings.revision,
+        config: currentSettings.config,
+        resetOverrides: ["agents:helper"],
+    });
+    assert.deepEqual(inherited.config.agents.helper, options.agents.helper);
+    assert.equal(inherited.sources["agents:helper"], "options");
+    const defaults = await rpc("save", {
+        revision: inherited.revision,
+        config: inherited.config,
+        resetOverrides: true,
+    });
+    assert.deepEqual(defaults.config.agents, options.agents);
+    assert.equal(defaults.config.cooldownSeconds, 600);
+    console.log(
+        "Fallback: per-rule and all routing resets restored inherited values; resetting retention kept the Reports opt-out.",
+    );
     console.log(
         "Reports: collected before first read; opt-out and 12-day retention survived clear and isolated reload.",
     );

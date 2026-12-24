@@ -16,7 +16,7 @@ import {
     validPattern,
     type Guide,
 } from "./setup.ts";
-import type { ModelEntry, Save, Settings } from "./types.ts";
+import type { ModelEntry, Save, Scope, Settings } from "./types.ts";
 
 export type Dialog = {
     multi?: Guide["multi"];
@@ -28,6 +28,110 @@ export type Dialog = {
     prompt(input: { title: string; value: string; description?: string }): Promise<string | undefined>;
     confirm(input: { title: string; message: string; label?: { confirm: string } }): Promise<boolean | undefined>;
 };
+
+type Source = "ui" | "options" | "default";
+const sourceLabels: Record<Source, string> = {
+    ui: "Saved UI override",
+    options: "Plugin options",
+    default: "Built-in default",
+};
+const sourceScopes = ["agents", "providers", "patterns"] as const;
+
+type SourceKey = { scope: "cooldownSeconds" } | { scope: Scope; name: string };
+
+function parseSourceKey(key: string): SourceKey | undefined {
+    if (key === "cooldownSeconds") return { scope: "cooldownSeconds" };
+    for (const scope of sourceScopes) {
+        if (!key.startsWith(scope + ":")) continue;
+        const name = key.slice(scope.length + 1);
+        if (name) return { scope, name };
+    }
+}
+
+function configHasKey(settings: Settings, key: string) {
+    const parsed = parseSourceKey(key);
+    if (!parsed) return false;
+    if (parsed.scope === "cooldownSeconds") return true;
+    const rules = parsed.scope === "patterns" ? settings.config.patterns : settings.config[parsed.scope];
+    return Object.hasOwn(rules ?? {}, parsed.name);
+}
+
+function sourceFor(settings: Settings, key: string): Source | undefined {
+    const sources = settings.sources;
+    if (sources && Object.hasOwn(sources, key)) {
+        const source = sources[key];
+        if (source === "ui" || source === "options" || source === "default") return source;
+    }
+    if (settings.legacy) return "ui";
+    return sources ? "default" : undefined;
+}
+
+function sourceNote(settings: Settings, source: Source) {
+    return `${sourceLabels[source]}${settings.legacy ? " · legacy complete snapshot" : ""}`;
+}
+
+function isRemovedKey(settings: Settings, key: string) {
+    const parsed = parseSourceKey(key);
+    if (!parsed || parsed.scope === "cooldownSeconds") return false;
+    return (
+        sourceFor(settings, key) === "ui" &&
+        !!settings.sources &&
+        Object.hasOwn(settings.sources, key) &&
+        !configHasKey(settings, key)
+    );
+}
+
+function annotateSource<T extends { value: string; label: string; description?: string }>(
+    settings: Settings,
+    option: T,
+): T {
+    const source = sourceFor(settings, option.value);
+    if (!source) return option;
+    const removed = isRemovedKey(settings, option.value);
+    const description = [
+        `Source: ${sourceLabels[source]} (${source})${
+            settings.legacy ? " · legacy complete snapshot shadowing plugin options" : ""
+        }${removed ? " · deleted rule" : ""}`,
+        option.description,
+    ]
+        .filter(Boolean)
+        .join("\n");
+    return {
+        ...option,
+        label: `${option.label}${removed ? " · Deleted" : ""} · ${sourceNote(settings, source)}`,
+        description,
+    };
+}
+
+function configKeys(settings: Settings) {
+    const keys = ["cooldownSeconds"];
+    for (const scope of sourceScopes) {
+        for (const name of Object.keys(settings.config[scope] ?? {})) keys.push(`${scope}:${name}`);
+    }
+    return keys;
+}
+
+function overrideKeys(settings: Settings) {
+    const keys = new Set<string>();
+    for (const [key, source] of Object.entries(settings.sources ?? {})) {
+        if (source === "ui" && parseSourceKey(key)) keys.add(key);
+    }
+    if (settings.legacy) {
+        for (const key of configKeys(settings)) {
+            if (sourceFor(settings, key) === "ui") keys.add(key);
+        }
+    }
+    return [...keys];
+}
+
+function describeKey(settings: Settings, key: string) {
+    const parsed = parseSourceKey(key);
+    if (!parsed) return key;
+    if (parsed.scope === "cooldownSeconds") return `cooldownSeconds · ${settings.config.cooldownSeconds}s`;
+    const rules = parsed.scope === "patterns" ? settings.config.patterns : settings.config[parsed.scope];
+    const chain = rules && Object.hasOwn(rules, parsed.name) ? rules[parsed.name] : undefined;
+    return `${key} · ${chain?.join(" → ") || "removed"}`;
+}
 
 function guide(dialog: Dialog): Guide {
     return {
@@ -81,6 +185,8 @@ async function editChain(
     initial: string[],
     disabled: boolean,
     pattern = false,
+    canReset = false,
+    source?: string,
 ) {
     const entries = [...initial];
     const picker = guide(dialog);
@@ -112,13 +218,16 @@ async function editChain(
             if (pattern || entries.length) options.push({ title: "Add backups by pattern", value: "glob" });
         }
         if (entries.length) options.push({ title: disabled ? "Enable rule" : "Disable rule", value: "toggle" });
+        if (canReset) options.push({ title: "Reset override", value: "reset" });
         if (entries.length || initial.length) {
             options.push({ title: entries.length ? "Review changes" : "Delete rule", value: "done" });
         }
         if (!options.length) throw new Error("Connect a chat model before creating a rule.");
         const title = pattern ? `Backups for ${name} · ${sourceMatches} source matches` : `Chain for ${name}`;
-        const choice = await dialog.select({ title: title + (disabled ? " (disabled)" : ""), options });
+        const suffix = (disabled ? " (disabled)" : "") + (source ? ` · ${source}` : "");
+        const choice = await dialog.select({ title: title + suffix, options });
         if (choice == null) return;
+        if (choice === "reset") return { reset: true as const };
         if (choice === "done") return { entries, disabled };
         if (choice === "toggle") {
             disabled = !disabled;
@@ -185,13 +294,30 @@ async function edit(dialog: Dialog, settings: Settings, current?: string, target
     const sources = Object.keys(config.agents).filter(
         (name) => config.agents[name].length > 1 && !isDisabled(config, "agents", name),
     );
-    const options = targets(settings, current, true);
+    const options = targets(settings, current, true).map((option) => annotateSource(settings, option));
     for (const [pattern, refs] of Object.entries(config.patterns ?? {})) {
-        options.push({
-            value: `patterns:${pattern}`,
-            label: `Pattern: ${pattern}${isDisabled(config, "patterns", pattern) ? " · Disabled" : ""}`,
-            description: refs.join(" → "),
-        });
+        options.push(
+            annotateSource(settings, {
+                value: `patterns:${pattern}`,
+                label: `Pattern: ${pattern}${isDisabled(config, "patterns", pattern) ? " · Disabled" : ""}`,
+                description: refs.join(" → "),
+            }),
+        );
+    }
+    for (const key of Object.keys(settings.sources ?? {})) {
+        const parsed = parseSourceKey(key);
+        if (!parsed || parsed.scope === "cooldownSeconds" || options.some((option) => option.value === key)) continue;
+        const removed = sourceFor(settings, key) === "ui";
+        options.push(
+            annotateSource(settings, {
+                value: key,
+                label:
+                    parsed.scope === "patterns"
+                        ? `Pattern: ${parsed.name}`
+                        : `${parsed.scope === "providers" ? "Provider: " : ""}${parsed.name}${removed ? " · Deleted" : ""}`,
+                description: removed ? "No saved rule; a saved UI override removes this rule." : "No saved rule.",
+            }),
+        );
     }
     options.push({
         value: "pattern",
@@ -199,11 +325,61 @@ async function edit(dialog: Dialog, settings: Settings, current?: string, target
         description: "Match source models like openai/* or */*free",
     });
     if (sources.length) options.push({ value: "apply", label: "Apply backups to multiple agents" });
-    options.push({
-        value: "cooldownSeconds",
-        label: `Cooldown · ${config.cooldownSeconds}s`,
-        description: "Applies to all chains",
-    });
+    options.push(
+        annotateSource(settings, {
+            value: "cooldownSeconds",
+            label: `Cooldown · ${config.cooldownSeconds}s`,
+            description: "Applies to all chains",
+        }),
+    );
+    const overrides = overrideKeys(settings);
+    if (overrides.length) {
+        options.push({
+            value: "resetOverrides",
+            label: `Reset routing overrides · ${overrides.length}`,
+            description: [
+                `Remove saved UI overrides so plugin options or built-in defaults apply: ${overrides.join(", ")}.`,
+                ...(settings.legacy
+                    ? ["Saved settings are a legacy complete snapshot that shadows plugin options."]
+                    : []),
+            ].join("\n"),
+        });
+    }
+
+    async function reset(selection: true | string[]): Promise<Save | undefined> {
+        const keys = selection === true ? overrides : selection;
+        const single = selection === true ? undefined : keys[0];
+        const parsed = single ? parseSourceKey(single) : undefined;
+        const title =
+            selection === true
+                ? "Reset all routing overrides?"
+                : parsed?.scope === "cooldownSeconds"
+                  ? "Reset cooldown override?"
+                  : `Reset ${
+                        parsed ? `${parsed.scope.slice(0, -1)} ${parsed.name}` : (single ?? keys.join(", "))
+                    } override?`;
+        const message = [
+            selection === true
+                ? `Reset all ${keys.length} saved routing override${keys.length === 1 ? "" : "s"}?`
+                : `Reset the saved routing override for ${keys.join(", ")}?`,
+            "Every reset rule and the shared cooldown will use plugin options or the built-in default instead.",
+            ...(keys.length ? [keys.map((key) => `- ${describeKey(settings, key)}`).join("\n")] : []),
+            ...(settings.legacy
+                ? ["Legacy saved snapshot: it overrides plugin options for every routing setting until reset."]
+                : []),
+            "Listed providers can receive conversation context and may charge for usage.",
+        ].join("\n");
+        if (
+            !(await dialog.confirm({
+                title,
+                message,
+                label: { confirm: selection === true ? "Reset all overrides" : "Reset override" },
+            }))
+        )
+            return;
+        return { revision, config: structuredClone(settings.config), resetOverrides: selection };
+    }
+
     const choice = target
         ? target.includes("/")
             ? "pattern"
@@ -212,6 +388,25 @@ async function edit(dialog: Dialog, settings: Settings, current?: string, target
     if (!choice) return;
     if (!options.some((o) => o.value === choice))
         throw new Error(`Unknown agent: ${target}. Use /fallback edit to choose an agent.`);
+    if (choice === "resetOverrides") {
+        if (!overrides.length) return;
+        const selected = await picker.select("Reset routing overrides", [
+            {
+                value: "all",
+                label: `Reset all routing overrides · ${overrides.length}`,
+                description: `Reset every saved routing override: ${overrides.join(", ")}.`,
+            },
+            ...overrides.map((key) => ({
+                value: key,
+                label: `Reset ${describeKey(settings, key)}`,
+                description: "Use plugin options or the built-in default for this setting instead.",
+            })),
+        ]);
+        if (!selected) return;
+        if (selected === "all") return reset(true);
+        if (!overrides.includes(selected)) return;
+        return reset([selected]);
+    }
     if (choice === "apply") return applyBackups(settings, picker, sources);
     let change: string;
     if (choice === "cooldownSeconds") {
@@ -244,7 +439,10 @@ async function edit(dialog: Dialog, settings: Settings, current?: string, target
         if (scope === "patterns" && !validPattern(name))
             throw new Error("Use a source like openai/* without a variant.");
         const rules = scope === "patterns" ? (config.patterns ??= {}) : config[scope];
-        if (scope !== "patterns" && !Object.hasOwn(rules, name))
+        const sourceKey = `${scope}:${name}`;
+        const source = sourceFor(settings, sourceKey);
+        const removed = isRemovedKey(settings, sourceKey);
+        if (scope !== "patterns" && !Object.hasOwn(rules, name) && !removed)
             return (await newChain(settings, picker, scope, name))?.input;
         const result = await editChain(
             dialog,
@@ -253,8 +451,11 @@ async function edit(dialog: Dialog, settings: Settings, current?: string, target
             rules[name] ?? [],
             isDisabled(config, scope, name),
             scope === "patterns",
+            source === "ui",
+            source ? sourceNote(settings, source) : undefined,
         );
         if (!result) return;
+        if ("reset" in result) return reset([sourceKey]);
         const { entries, disabled } = result;
         if (entries.length) rules[name] = entries;
         else delete rules[name];

@@ -1,6 +1,6 @@
 import type { Config, Cooldowns, ModelEntry, ModelRef, Rules } from "./types.ts";
 import { isDisabled } from "./rules.ts";
-import { applicablePattern, validPattern } from "./patterns.ts";
+import { specificPattern, validPattern } from "./patterns.ts";
 
 // Only exact catalog entries may receive context. Some IDs include a slash.
 export function parseRef(value: unknown): ModelRef {
@@ -10,6 +10,9 @@ export function parseRef(value: unknown): ModelRef {
     }
     return { providerID: parts[1], id: parts[2], ...(parts[3] ? { variant: parts[3] } : {}) };
 }
+
+export const MAX_CHAIN = 16;
+export const CATCH_ALL = "*/*";
 
 export const key = (model: ModelRef) => `${model.providerID}/${model.id}`;
 // OpenCode materializes an omitted variant as "default" on session reads.
@@ -32,8 +35,8 @@ function rules(input: unknown, patterns = false): Rules {
         ) {
             throw new Error("Use a named agent or provider ID.");
         }
-        if (!Array.isArray(chain) || !chain.length || chain.length > 16) {
-            throw new Error(`Choose between 1 and 16 models for ${name}.`);
+        if (!Array.isArray(chain) || !chain.length || chain.length > MAX_CHAIN) {
+            throw new Error(`Choose between 1 and ${MAX_CHAIN} models for ${name}.`);
         }
         if (new Set(chain.map((entry) => key(parseRef(entry)))).size !== chain.length) {
             throw new Error(`Choose each model only once in ${name}, even across variants.`);
@@ -120,27 +123,67 @@ export function available(models: ModelEntry[], ref: ModelRef, index?: ReadonlyM
     return false;
 }
 
+const refBase = (ref: string) => ref.split("#", 1)[0];
+
+function withCatchAll(config: Config, base: string[], source?: string) {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    const add = (ref: string) => {
+        const model = refBase(ref);
+        if (seen.has(model) || chain.length >= MAX_CHAIN) return;
+        seen.add(model);
+        chain.push(ref);
+    };
+    for (const ref of base) add(ref);
+    const catchAll = config.patterns?.[CATCH_ALL];
+    if (!catchAll || isDisabled(config, "patterns", CATCH_ALL)) return chain;
+    const primary = refBase(source ?? base[0] ?? "");
+    for (const ref of catchAll) {
+        if (refBase(ref) !== primary) add(ref);
+    }
+    return chain;
+}
+
 export function ruleFor(config: Config, agent?: string, provider?: string, source?: string) {
     if (agent && Object.hasOwn(config.agents, agent)) {
-        return { id: `agent:${agent}`, disabled: isDisabled(config, "agents", agent), chain: config.agents[agent] };
+        const disabled = isDisabled(config, "agents", agent);
+        const base = config.agents[agent];
+        return {
+            id: `agent:${agent}`,
+            disabled,
+            chain: disabled ? base : withCatchAll(config, base, source),
+        };
     }
     if (source && config.patterns) {
-        const pattern = applicablePattern(config, source);
+        const pattern = specificPattern(config.patterns, source);
         if (pattern) {
-            const primary = source.split("#")[0];
-            const backups = config.patterns[pattern].filter((ref) => ref.split("#")[0] !== primary);
+            const primary = refBase(source);
+            const backups = config.patterns[pattern].filter((ref) => refBase(ref) !== primary);
+            const disabled = isDisabled(config, "patterns", pattern);
+            const base = [source, ...backups];
             return {
                 id: `pattern:${pattern}`,
-                disabled: isDisabled(config, "patterns", pattern),
-                chain: [source, ...backups],
+                disabled,
+                chain: disabled ? base : withCatchAll(config, base, source),
             };
         }
     }
     if (provider && Object.hasOwn(config.providers, provider)) {
+        const disabled = isDisabled(config, "providers", provider);
+        const base = config.providers[provider];
         return {
             id: `provider:${provider}`,
-            disabled: isDisabled(config, "providers", provider),
-            chain: config.providers[provider],
+            disabled,
+            chain: disabled ? base : withCatchAll(config, base, source ?? base[0]),
+        };
+    }
+    if (source && config.patterns && Object.hasOwn(config.patterns, CATCH_ALL)) {
+        const primary = refBase(source);
+        const backups = config.patterns[CATCH_ALL].filter((ref) => refBase(ref) !== primary);
+        return {
+            id: `pattern:${CATCH_ALL}`,
+            disabled: isDisabled(config, "patterns", CATCH_ALL),
+            chain: [source, ...backups],
         };
     }
 }
@@ -152,33 +195,78 @@ export function chainFor(config: Config, agent?: string, provider?: string, sour
 
 type Failure = { status?: number; type?: string; message?: string; retryAfterMs?: number; response?: { body: string } };
 
+const LIMIT_TYPES = new Set([
+    "provider.quota",
+    "provider.rate-limit",
+    "provider.internal",
+    "provider.budget-limit",
+    "provider.model-budget-limit",
+    "provider.chatgpt-limit",
+    "provider.chatgpt-workspace-limit",
+    "provider.free-limit",
+    "provider.go-limit",
+]);
+
 export function temporary(error: Failure) {
     const { status = 0, type = "", message = "" } = error;
     const text = `${type} ${message}`;
     if (
-        status === 401 ||
-        status === 403 ||
         /provider\.auth|authenticat|unauthori[sz]ed|invalid[-_ ]?(?:api[-_ ]?)?key|sign[-_ ]?in|content[-_ ]?filter|safety|context[-_ ]?(?:length|overflow)|abort|cancel/i.test(
             text,
         )
     ) {
         return false;
     }
-    if (
-        [
-            "provider.quota",
-            "provider.rate-limit",
-            "provider.internal",
-            "provider.budget-limit",
-            "provider.model-budget-limit",
-        ].includes(type)
-    )
-        return true;
+    if (LIMIT_TYPES.has(type)) return true;
+    if (status === 401 || status === 403) return false;
+    if (/insufficient[-_ ]?(?:credits?|balance|funds)|credit balance/i.test(text)) return true;
     if (status === 402 || status === 429 || (status >= 500 && status < 600)) return true;
     if (status >= 400 && status < 500) return false;
     return /rate[-_ ]?limit|too many requests|quota|usage[-_ ]?limit|billing[-_ ]?(?:limit|cap)|insufficient[-_ ]?(?:credits?|balance)|credit balance|overload|capacity|service unavailable|server[-_ ]?error|bad gateway|gateway timeout/i.test(
         text,
     );
+}
+
+export const MAX_ATTEMPTED = 32;
+
+export function cleanAttempted(values: readonly unknown[] | undefined): string[] {
+    const result: string[] = [];
+    if (!values) return result;
+    for (const value of values) {
+        if (typeof value !== "string" || value.length > 512) continue;
+        let canonical: string;
+        try {
+            canonical = key(parseRef(value));
+        } catch {
+            continue;
+        }
+        if (!result.includes(canonical)) result.push(canonical);
+    }
+    return result.length > MAX_ATTEMPTED ? result.slice(-MAX_ATTEMPTED) : result;
+}
+
+// Keep status text fixed and human-readable: provider messages may contain
+// account or request details that must not be persisted or shown.
+export function failureReason(error: Failure) {
+    const type = error.type || "";
+    const message = error.message || "";
+    if (type === "provider.budget-limit") return "Workspace usage limit";
+    if (type === "provider.model-budget-limit") return "Model usage limit";
+    if (type === "provider.chatgpt-limit") return "ChatGPT usage limit reached";
+    if (type === "provider.chatgpt-workspace-limit") return "ChatGPT workspace usage limit";
+    if (type === "provider.free-limit") return "Free usage limit reached";
+    if (type === "provider.go-limit") return "OpenCode Go usage limit";
+    if (/insufficient[-_ ]?(?:credits?|balance|funds)|credit balance/i.test(`${type} ${message}`))
+        return "Insufficient credits";
+    if (type === "provider.quota") return "Quota exceeded";
+    if (type === "provider.transport") return "Network or transport failure";
+    if (type === "provider.timeout") return "Provider timed out";
+    if (error.status) return `HTTP ${error.status}`;
+    if (type === "provider.rate-limit") return "Rate limit reached";
+    if (type === "provider.unknown" || type === "provider.internal" || type === "provider.invalid-output")
+        return "Provider unavailable";
+    if (/usage[-_ ]?limit|subscription.*limit/i.test(`${type} ${message}`)) return "Usage limit reached";
+    return "Provider unavailable";
 }
 
 // Console budget errors can include an absolute reset in either the top-level
@@ -212,7 +300,7 @@ export function fallback(
     chain: string[],
     models: ModelEntry[],
     current: ModelRef,
-    previous: { failed: Cooldowns } | undefined,
+    previous: { failed: Cooldowns; attempted?: string[] } | undefined,
     now: number,
     seconds: number,
     error: Failure = {},
@@ -221,14 +309,23 @@ export function fallback(
     const { workspace, delay } = limits(error, now);
     const until = now + Math.max(seconds * 1000, Math.min(delay, 86400000));
     const failed = { ...previous?.failed, [key(current)]: until };
+    const attempted = cleanAttempted(previous?.attempted);
+    const currentKey = key(current);
+    if (!attempted.includes(currentKey)) attempted.push(currentKey);
+    const attemptedSet = new Set(attempted);
     const entries = chain.map(parseRef);
     if (workspace) {
         for (const ref of entries) {
             if (ref.providerID === current.providerID) failed[key(ref)] = Math.max(failed[key(ref)] || 0, until);
         }
     }
-    const target = entries.find((ref) => !failed[key(ref)] && available(models, ref));
-    return { target: target && format(target), failed, workspace };
+    const target = entries.find((ref) => !failed[key(ref)] && !attemptedSet.has(key(ref)) && available(models, ref));
+    return {
+        target: target && format(target),
+        failed,
+        attempted: attempted.length > MAX_ATTEMPTED ? attempted.slice(-MAX_ATTEMPTED) : attempted,
+        workspace,
+    };
 }
 
 export function recover(

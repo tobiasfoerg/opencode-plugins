@@ -111,6 +111,7 @@ export function statusLines(status: Status, now: number) {
         const { model, reason, at } = status.lastFailure;
         lines.push(`Last failure: ${model} · ${reason} · ${Math.max(0, Math.floor((now - at) / 1000))}s ago`);
     }
+    if (status.attempted?.length) lines.push(`Attempted this turn: ${status.attempted.join(", ")}`);
     for (const [ref, until] of Object.entries(status.cooldowns)) {
         lines.push(`${ref} · ${Math.max(0, Math.ceil((until - now) / 1000))}s left`);
     }

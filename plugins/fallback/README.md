@@ -135,6 +135,19 @@ When a model fails over or recovers, Rune sends a notification and the
 terminal shows a toast for the active session. Each includes the agent, old
 and new models, and reason. Rune follows your system notification settings.
 
+Fallback also writes concise durable synthetic messages into the session
+itself. After an automatic fallback is verified successful, one message
+states the previous and selected models with a fixed sanitized reason; the
+parent is not notified for a successful intermediate switch. When routing is
+blocked, exhausted, has no usable chain, or all candidates fail, one message
+is posted in the affected session and one in its verified same-scope,
+non-fork parent, naming the child session and an actionable next step.
+Notifications are queued until the failed execution reaches its terminal
+event, use `resume: false`, never contain raw provider responses or secrets,
+and never ask a model to continue, retry or fall back. Manual model changes
+and normal successful turns produce no notice. Inbox reply capture excludes
+synthetic-origin turns, and plugin disposal stops pending delivery.
+
 **Every listed provider may receive conversation context and charge for usage.**
 Saved settings apply across projects using the plugin on that server. If
 another client has saved changes since you opened the editor, reload before
@@ -256,17 +269,47 @@ inside a model ID. Use `openai/*-fast`, `*/deepseek*`, an exact ID like
 variants; choose variants on individual backups. A model never backs itself
 up, even under a different variant. `*/*free` matches names, not prices.
 
+The global catch-all pattern `*/*` is a last-resort tier, not only a rule
+for sources with no other match. Specificity still chooses the base rule:
+manual model/agent, then exact model, more-specific glob, provider default,
+and finally `*/*` alone. The unique expanded `*/*` backup destinations are
+then appended in their stored order after every active base chain. Stored
+destinations stay explicit model references (no wildcards); use **Add
+backups by pattern** with `*/*free` to snapshot the matching models. A model
+already present in the base chain, or the source model itself, is not
+appended again; the first occurrence keeps its exact variant and order. When
+`*/*` is itself the only matching rule, its backups are used once, not
+appended twice. A disabled base rule still suppresses routing and the
+catch-all tier; disabling `*/*` only removes the appended last-resort tier.
+The combined chain is capped at 16 entries, and diagnostics warn when the
+OpenCode retry cap (ten retries after the initial attempt) is exceeded.
+
 ## Server configuration
 
 OpenCode stores settings in the plugin’s `ctx.storage` under the key `config`.
 Rune and the terminal use the same server RPC. No separate settings file is
 needed.
 
-To supply initial defaults, use the object form of the plugin entry in
-`opencode.jsonc`. The example below uses fictional model IDs. Until the first
-save, the plugin reads `options` for the current project. Saving copies the
-full configuration into server storage, which then takes precedence over
-`options`. The plugin leaves `opencode.jsonc` unchanged.
+For each named rule and the cooldown, an explicit server-wide edit wins over
+the current location’s plugin `options`, followed by the built-in defaults
+(no rules and a 600-second cooldown). Editing one setting leaves other
+inherited values free to change. Removing a rule explicitly keeps it removed
+even if options define it. Reset the override to inherit it again. The
+settings UI shows the effective source and supports individual and combined
+resets. A reset can reactivate routes and send context to other providers;
+review the confirmation. The plugin leaves `opencode.jsonc` unchanged.
+
+Older releases stored a complete server snapshot without recording which
+rules were deleted. Fallback preserves that snapshot, including disabled and
+missing rules, until you explicitly reset those choices. Reset all routing
+overrides to follow current options everywhere.
+
+Reports settings are separate and scoped to the project, directory and
+workspace. Use `options.reports.enabled` and `options.reports.days` (1–90)
+for defaults. The built-ins are on and 30 days. An existing opt-out stays
+off. Resetting collection can resume recording, and a shorter retention
+period can discard older facts. Clearing history does not reset preferences.
+The example below uses fictional model IDs.
 
 ```jsonc
 {
@@ -298,23 +341,37 @@ full configuration into server storage, which then takes precedence over
    specific glob → provider default → `*/*`**. Among globs, more literal
    characters win, then fewer stars, then alphabetical order. Unpinned
    agent and provider chains start with their first available model.
-   Pattern rules store backups only. Retries keep the original source rule
-   even when a backup matches another pattern.
+   Pattern rules store backups only. After the chosen base chain, unique
+   expanded `*/*` backup destinations are appended; a disabled base rule
+   suppresses routing and the catch-all tier. Retries keep the original
+   source rule and origin even when a backup matches another pattern.
 2. Use 1–16 distinct `provider/model` or `provider/model#variant` entries per
-   saved list. Wildcards are valid only in source keys. A model can appear only once per chain. Unavailable
-   models and variants are skipped. OpenCode 2.6.4 allows ten ordinary retries
-   per request. The editors warn above ten entries because a manual selection
-   outside the list can use the initial attempt.
-3. The plugin handles rate limits, quota and overload errors, HTTP 402, 429
-   and 5xx. It leaves authentication failures, content filters, ordinary bad
+   saved list; the combined base-plus-catch-all chain is capped at the same
+   bound. Wildcards are valid only in source keys. A model can appear only
+   once per chain, comparing its base model across variants. Unavailable
+   models and variants are skipped. OpenCode 2.6.4 allows ten ordinary
+   retries per request. Diagnostics warn above ten eligible entries because
+   a manual selection outside the list can use the initial attempt.
+3. The plugin handles rate limits, quota, usage limits such as
+   `provider.chatgpt-limit`, insufficient credits and overload errors, HTTP
+   402, 429 and 5xx. It leaves authentication failures, ordinary bad
    requests and auxiliary calls such as summaries to OpenCode. When the last
    eligible model fails, Fallback records its cooldown and stops retrying.
+   Status uses fixed, human-readable failure reasons instead of raw provider
+   response text.
    Fallback reads the latest saved rule after looking up available models.
    If a switch is already underway, the save waits for it to finish. Disabling
    a rule stops retries on its automatic backup and preserves OpenCode’s
    retry policy for a manual selection. Fallback rechecks automatic backups
    at `model.request`, including the exact variant. If the selection is no
    longer allowed, the turn stops. A save cannot recall a request already sent.
+   A `provider.content-filter` error stops retries even on HTTP 200. It
+   causes no model switch or cooldown. Fallback posts one fixed notice per
+   blocked execution in the session and, for a subagent, in its verified
+   parent in the same project directory and workspace. Forks are excluded
+   from forwarding. Notices never request a new turn. OpenCode can still
+   wake a parent when a child finishes. Reports counts **Blocked** separately
+   when collection is enabled. Disabling collection leaves notices on.
 4. Cooldowns are independent by session and agent. Set `cooldownSeconds` to
    1–86400 (default 600). A longer `Retry-After` delay or OpenCode budget
    reset time takes priority, capped at 24 hours. A workspace-wide budget
@@ -323,7 +380,15 @@ full configuration into server storage, which then takes precedence over
 5. On each new prompt, Fallback checks the current rule and tries the
    preferred model again once eligible. If no model is eligible, the prompt
    is blocked. OpenCode 2.6.4 returns a generic HTTP 500 for a rejected prompt;
-   the active Rune or terminal session shows the reason separately.
+   the active Rune or terminal session shows the reason separately. A new
+   user prompt starts a fresh per-turn attempted set while keeping active
+   cooldowns and the persisted source/provider origin. Retries and tool
+   continuations do not reset the attempted set. Already attempted models,
+   including the current model and any model whose cooldown elapsed mid-turn,
+   are excluded so routing cannot bounce back to an earlier model. When no
+   chain candidate remains, the retry stops cleanly and status shows the
+   attempted models. Old persisted routes without attempted metadata are
+   migrated from their recorded failures and bounded in storage.
    Use `fallback_status` to check the timers, wait for a reset,
    or choose a model manually. Changing the session model or variant takes
    precedence for the agent using it on the next prompt. Before switching,

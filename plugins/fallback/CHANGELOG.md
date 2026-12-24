@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Make the `*/*` pattern a global last-resort tier appended after active agent, provider and specific-pattern chains with unique ordered destinations, disabled-base suppression, a bounded 16-entry combination and retry-cap diagnostics.
+
+- Add durable in-session fallback success and blocked/exhausted notices, verified same-scope parent alerts with sanitized reasons, terminal-only delivery, and shared notification delivery for content-policy blocks.
+
+- Track attempted models per user turn across retries and provider changes, reset only on a new prompt, preserve the persisted routing origin, and report fixed human-readable ChatGPT, quota and credit failure reasons.
+
+- Show where routing and Reports settings come from. Reset individual overrides or all overrides in each section. Unedited settings follow plugin options, while existing routing snapshots and Reports opt-outs are preserved.
+
+- Stop retries on provider content filters. Show a fixed notice in the blocked session and its verified parent, and count **Blocked** separately when Reports is enabled.
+
 ## [0.2.0](https://github.com/tobiasfoerg/opencode-plugins/compare/fallback-v0.1.0...fallback-v0.2.0) (2026-12-23)
 
 - Open **Fallback: Reports** in Rune or run `/fallback report` to see model and agent usage, retry outcomes and recovery times. The `fallback_report` tool shares session totals with the model.

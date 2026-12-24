@@ -21,11 +21,11 @@ const config = validate({
 
 test("original model and variant precede snapshots; priority and paused rules are stable", () => {
     const source = "a/special#high";
-    assert.deepEqual(chainFor(config, "helper", "a", source), ["a/one"]);
-    assert.deepEqual(chainFor(config, "build", "a", source), [source, "b/exact"]);
-    assert.deepEqual(chainFor(config, "build", "a", "a/soon"), ["a/soon", "b/specific"]);
-    assert.deepEqual(chainFor(config, "build", "a", "a/new#high"), ["a/new#high", "b/general"]);
-    assert.deepEqual(chainFor(config, "build", "b", "b/new"), ["b/default"]);
+    assert.deepEqual(chainFor(config, "helper", "a", source), ["a/one", "a/global"]);
+    assert.deepEqual(chainFor(config, "build", "a", source), [source, "b/exact", "a/global"]);
+    assert.deepEqual(chainFor(config, "build", "a", "a/soon"), ["a/soon", "b/specific", "a/global"]);
+    assert.deepEqual(chainFor(config, "build", "a", "a/new#high"), ["a/new#high", "b/general", "a/global"]);
+    assert.deepEqual(chainFor(config, "build", "b", "b/new"), ["b/default", "a/global"]);
     assert.deepEqual(chainFor(config, "build", "z", "z/new"), ["z/new", "a/global"]);
     const paused = structuredClone(config);
     setDisabled(paused, "patterns", "a/*", true);

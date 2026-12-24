@@ -1,6 +1,6 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
-import type { Settings } from "./types";
+import type { Save, Settings } from "./types";
 import { connect, unavailable } from "./gui-client";
 import {
     copySources,
@@ -15,10 +15,21 @@ import {
     setupChain,
     snapshotModels,
     validPattern,
-    visibleAgentsFor,
     type Guide,
 } from "./setup";
-import { base, ruleDetails, targets, updateChain } from "./gui-rules";
+import {
+    base,
+    hasOverrides,
+    hasSettingSource,
+    isLegacy,
+    ruleDetails,
+    settingKey,
+    sourceFor,
+    sourcesFor,
+    targets,
+    updateChain,
+    type SettingSource,
+} from "./gui-rules";
 import { registerReports } from "./gui-reports";
 
 export default plugin.defineWindow((ctx) => {
@@ -32,6 +43,7 @@ export default plugin.defineWindow((ctx) => {
     const title = "Fallback";
     let server = "";
     let state: Settings | undefined;
+    let loadedConfig: Settings["config"] | undefined;
     let scope: "agents" | "providers" | "patterns" = "agents";
     let name = "";
     let provider = "";
@@ -62,8 +74,13 @@ export default plugin.defineWindow((ctx) => {
         overriding = false;
     }
 
+    function copyConfig(config: Settings["config"]): Settings["config"] {
+        return JSON.parse(JSON.stringify(config)) as Settings["config"];
+    }
+
     function showSettings(result: Settings) {
         state = result;
+        loadedConfig = copyConfig(result.config);
         dirty = false;
         const choices = targets(state, scope);
         if (!choices.includes(name)) name = choices[0] || "";
@@ -75,6 +92,92 @@ export default plugin.defineWindow((ctx) => {
         dirty = true;
         error = "";
         changed.Fire();
+    }
+
+    function sourceText(
+        source: SettingSource,
+        flags: { disabled?: boolean; removed?: boolean; legacy?: boolean } = {},
+    ) {
+        const label = source === "ui" ? "UI override" : source === "options" ? "Plugin options" : "Default";
+        return (
+            `Source: ${label}` +
+            (flags.legacy ? " · legacy complete snapshot" : "") +
+            (flags.disabled ? " · disabled" : "") +
+            (flags.removed ? " · deleted rule" : "")
+        );
+    }
+
+    function ruleLabel(targetScope: "agents" | "providers" | "patterns", targetName: string) {
+        return targetScope === "agents"
+            ? `agent ${targetName}`
+            : targetScope === "providers"
+              ? `provider default ${targetName}`
+              : `model pattern ${targetName}`;
+    }
+
+    async function performReset(
+        reset: true | string[],
+        title: string,
+        body: string,
+        confirmLabel: string,
+        success: string,
+    ) {
+        const target = current();
+        const draft = state;
+        if (busy || dirty || !draft || server !== target || !Server.CanWrite()) return;
+        const version = changed.Version();
+        const edits = cooldownEdits;
+        const capturedScope = scope;
+        const capturedName = name;
+        const tokenBefore = request;
+        const unedited = copyConfig(loadedConfig ?? draft.config);
+        const stillEditing = () =>
+            !busy &&
+            state === draft &&
+            !dirty &&
+            changed.Version() === version &&
+            cooldownEdits === edits &&
+            current() === target &&
+            server === target &&
+            scope === capturedScope &&
+            name === capturedName &&
+            Server.CanWrite() &&
+            request === tokenBefore;
+        const confirmed = await Dialog.ConfirmAsync({
+            title,
+            body: `Server: ${target}\n${body}`,
+            confirmLabel,
+            destructive: true,
+        });
+        if (!confirmed || !stillEditing()) return;
+        const session = Sessions.Routed();
+        const directory = session && session.serverId === target ? session.directory : "";
+        const input: Save = {
+            revision: draft.revision,
+            config: unedited,
+            resetOverrides: reset,
+        };
+        const token = ++request;
+        busy = true;
+        error = "";
+        changed.Fire();
+        task.spawn(async () => {
+            try {
+                const result = await rpc("save", input, target, directory);
+                if (token !== request) return;
+                if (!result.config || !Array.isArray(result.models) || !Array.isArray(result.agents))
+                    throw new Error(unavailable);
+                showSettings(result);
+                Toast.Success(success, target);
+            } catch (e) {
+                if (token === request) error = e instanceof Error ? e.message : unavailable;
+            } finally {
+                if (token === request) {
+                    busy = false;
+                    changed.Fire();
+                }
+            }
+        });
     }
 
     function load(save: boolean) {
@@ -93,7 +196,10 @@ export default plugin.defineWindow((ctx) => {
         const session = Sessions.Routed();
         const directory = session && session.serverId === target ? session.directory : "";
         const token = ++request;
-        if (server !== target) state = undefined;
+        if (server !== target) {
+            state = undefined;
+            loadedConfig = undefined;
+        }
         server = target;
         busy = true;
         error = "";
@@ -123,6 +229,7 @@ export default plugin.defineWindow((ctx) => {
         if (dirty && !(await Dialog.ConfirmAsync({ title: "Discard unsaved chains?", confirmLabel: "Reload" }))) return;
         if (server !== current()) {
             state = undefined;
+            loadedConfig = undefined;
             dirty = false;
         }
         load(false);
@@ -228,6 +335,33 @@ export default plugin.defineWindow((ctx) => {
 
         const config = state.config;
         items.push(button("init", "Review suggested chains", init, dirty));
+        const legacy = isLegacy(state);
+        if (sourcesFor(state) !== undefined || legacy) {
+            items.push(
+                row("override-actions", [
+                    button(
+                        "reset-all",
+                        "Reset all routing overrides",
+                        () =>
+                            performReset(
+                                true,
+                                "Reset all routing overrides?",
+                                "Reset all saved routing overrides for this server? Every rule and the shared cooldown will use plugin options or the built-in default instead.",
+                                "Reset all overrides",
+                                "Routing overrides reset",
+                            ),
+                        dirty || !hasOverrides(state),
+                    ),
+                    ...(legacy
+                        ? [
+                              hint(
+                                  "Legacy complete snapshot shadowing plugin options: reset all routing overrides to use plugin options and defaults.",
+                              ),
+                          ]
+                        : []),
+                ]),
+            );
+        }
         const { rules, storedChain, origin, pattern, inherited, chain } = ruleDetails(state, scope, name);
         const version = changed.Version();
         function guardDialog() {
@@ -274,16 +408,21 @@ export default plugin.defineWindow((ctx) => {
                     "name",
                     "Choose a rule",
                     name,
-                    (scope === "agents"
-                        ? [...new Set([...visibleAgentsFor(state), ...Object.keys(config.agents)])]
-                        : [...new Set([...targets(state, scope), ...(name ? [name] : [])])]
-                    ).map((value) => ({
-                        value,
-                        label:
-                            value +
-                            (Array.isArray(rules[value]) ? ` (${rules[value].length})` : "") +
-                            (isDisabled(config, scope, value) ? " · Disabled" : ""),
-                    })),
+                    [...new Set([...targets(state, scope), ...(name ? [name] : [])])].map((value) => {
+                        const key = settingKey(scope, value);
+                        const deleted =
+                            !Array.isArray(rules[value]) &&
+                            sourceFor(state, key) === "ui" &&
+                            hasSettingSource(state, key);
+                        return {
+                            value,
+                            label:
+                                value +
+                                (Array.isArray(rules[value]) ? ` (${rules[value].length})` : "") +
+                                (isDisabled(config, scope, value) ? " · Disabled" : "") +
+                                (deleted ? " · Deleted" : ""),
+                        };
+                    }),
                     (value) => {
                         name = value;
                         resetPicker();
@@ -291,6 +430,36 @@ export default plugin.defineWindow((ctx) => {
                 ),
             ]),
         );
+        if (name) {
+            const key = settingKey(scope, name);
+            const ruleSource = sourceFor(state, key);
+            if (ruleSource) {
+                const removed = !storedChain.length && ruleSource === "ui" && hasSettingSource(state, key);
+                const paused = storedChain.length > 0 && isDisabled(config, scope, name);
+                items.push(
+                    row("rule-source", [
+                        hint(sourceText(ruleSource, { disabled: paused, removed, legacy })),
+                        ...(ruleSource === "ui"
+                            ? [
+                                  button(
+                                      "reset-rule",
+                                      "Reset rule override",
+                                      () =>
+                                          performReset(
+                                              [key],
+                                              `Reset ${ruleLabel(scope, name)} override?`,
+                                              `Reset the saved ${ruleLabel(scope, name)} override for this server? This rule will use plugin options or the built-in default instead.`,
+                                              "Reset override",
+                                              `Reset ${ruleLabel(scope, name)} override`,
+                                          ),
+                                      dirty,
+                                  ),
+                              ]
+                            : []),
+                    ]),
+                );
+            }
+        }
         if (scope === "patterns") {
             const matchesForPattern = name && validPattern(name) ? expandFor(state, name) : [];
             items.push(
@@ -544,10 +713,33 @@ export default plugin.defineWindow((ctx) => {
                 ),
             );
         }
+        const cooldownSource = sourceFor(state, "cooldownSeconds");
         items.push(
             row("general", [
                 ui.text("Cooldown for all chains (seconds)"),
                 ui.field({ key: "seconds", editor: seconds, disabled, w: 100 }),
+                ...(cooldownSource
+                    ? [
+                          hint(sourceText(cooldownSource, { legacy })),
+                          ...(cooldownSource === "ui"
+                              ? [
+                                    button(
+                                        "reset-cooldown",
+                                        "Reset cooldown override",
+                                        () =>
+                                            performReset(
+                                                ["cooldownSeconds"],
+                                                "Reset cooldown override?",
+                                                "Reset the saved shared cooldown override for this server? The cooldown will use plugin options or the built-in default instead.",
+                                                "Reset override",
+                                                "Cooldown override reset",
+                                            ),
+                                        dirty,
+                                    ),
+                                ]
+                              : []),
+                      ]
+                    : []),
             ]),
         );
         return ui.col({ w: "full", gap: 12 }, items);
@@ -571,6 +763,7 @@ export default plugin.defineWindow((ctx) => {
                 request++;
                 busy = false;
                 state = undefined;
+                loadedConfig = undefined;
                 load(false);
             }
             return v.Memo("chains", `${active}|${changed.Version()}|${Server.CanWrite()}`, () => page(v, active));

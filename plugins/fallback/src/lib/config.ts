@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Plugin } from "@opencode/plugin";
 import { validate } from "./chains.ts";
+import { loadConfig, saveConfig as writeConfig, type ResolvedConfig } from "./overrides.ts";
 import type { Config, Save } from "./types.ts";
 
 export const SAVE_BARRIER_TIMEOUT_MS = 5_000;
@@ -14,9 +15,14 @@ let generation = 0;
 export const configGeneration = () => generation;
 const readers = new Set<Promise<unknown>>();
 
-function snapshot(config: Config): Save {
-    const revision = createHash("sha256").update(JSON.stringify(config)).digest("hex");
-    return { config, revision };
+function snapshot(resolved: ResolvedConfig): Save {
+    const revision = createHash("sha256").update(resolved.fingerprint).digest("hex");
+    return {
+        config: resolved.config,
+        revision,
+        sources: resolved.sources,
+        legacy: resolved.legacy,
+    };
 }
 
 async function bounded<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
@@ -37,11 +43,12 @@ export function configStore(
     { storage, options }: Pick<Plugin.Context, "storage" | "options">,
     timeoutMs = SAVE_BARRIER_TIMEOUT_MS,
 ) {
-    async function load(): Promise<Save> {
+    async function load() {
         const saved = await storage.get("config");
-        return snapshot(validate(saved === undefined ? options : saved));
+        const loaded = loadConfig(options, saved);
+        return { save: snapshot(loaded.resolved), loaded };
     }
-    const readConfig = () => writes.then(load);
+    const readConfig = () => writes.then(async () => (await load()).save);
 
     // Retries in different sessions can run together. Each reader waits for
     // earlier saves; a save waits for readers active before it, then writes.
@@ -54,10 +61,10 @@ export function configStore(
     }
 
     function withConfig<T>(apply: (config: Config) => Promise<T>) {
-        return withReader(async () => apply((await load()).config));
+        return withReader(async () => apply((await load()).save.config));
     }
 
-    function saveConfig({ revision, config }: Save) {
+    function saveConfig(input: Save) {
         const prior = writes;
         // Snapshot synchronously: later readers must wait for this write,
         // so including them in its own barrier would deadlock.
@@ -67,11 +74,14 @@ export function configStore(
             // Keep the reader barrier intact if it stalls: fail
             // closed after a bounded wait, without dropping active readers.
             await bounded(barrier, timeoutMs);
-            if ((await load()).revision !== revision) {
+            const current = await load();
+            if (current.save.revision !== input.revision) {
                 throw new Error("Settings changed on the server. Reload before saving.");
             }
-            const committed = snapshot(validate(config));
-            await storage.set("config", committed.config);
+            const config = validate(input.config);
+            const saved = writeConfig(current.loaded, config, input.resetOverrides);
+            const committed = snapshot(saved.resolved);
+            await storage.set("config", saved.stored);
             generation++;
             return committed;
         })();

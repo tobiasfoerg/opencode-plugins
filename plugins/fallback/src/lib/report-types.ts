@@ -5,7 +5,16 @@ export type ReportQuery = {
     from?: number;
     to?: number;
 };
-export type ReportChange = { sessionID: string; enabled?: boolean; days?: number; clear?: boolean };
+export type ReportSource = "builtin" | "options" | "override";
+export type ReportOverrideKey = "enabled" | "days";
+export type ReportOverrides = { enabled?: boolean; days?: number };
+export type ReportChange = {
+    sessionID: string;
+    enabled?: boolean;
+    days?: number;
+    clear?: boolean;
+    resetOverrides?: true | string[];
+};
 export type Usage = {
     steps: number;
     tokens: number | null;
@@ -19,6 +28,8 @@ export type Report = Usage & {
     to: number;
     enabled: boolean;
     days: number;
+    enabledSource?: ReportSource;
+    daysSource?: ReportSource;
     since: number | null;
     gaps: number;
     executions: number;
@@ -28,6 +39,7 @@ export type Report = Usage & {
     failed: number;
     interrupted: number;
     unknown: number;
+    blocked: number;
     recoveryMs: number | null;
     nativeRetries: number;
     manual: number;
