@@ -1,4 +1,4 @@
-import type { Report, ReportQuery, Usage } from "./report-types.ts";
+import type { Report, ReportQuery, ReportSource, Usage } from "./report-types.ts";
 
 export type Fact = { id: string; session: string; at: number } & (
     | { kind: "begin"; child: boolean; selected: string | null }
@@ -6,9 +6,17 @@ export type Fact = { id: string; session: string; at: number } & (
     | { kind: "end"; message: string; ok: boolean; tokens: number | null; cost: number | null }
     | { kind: "hop"; agent: string; from: string; to: string | null; reason: string; attempt: number }
     | { kind: "retry"; attempt: number; message: string }
-    | { kind: "manual" | "cooldown" | "success" | "failure" | "interrupt" | "gap" }
+    | { kind: "manual" | "cooldown" | "success" | "failure" | "interrupt" | "blocked" | "gap" }
 );
-export type History = { enabled: boolean; days: number; since: number | null; gaps: number; facts: Fact[] };
+export type History = {
+    enabled: boolean;
+    days: number;
+    enabledSource?: ReportSource;
+    daysSource?: ReportSource;
+    since: number | null;
+    gaps: number;
+    facts: Fact[];
+};
 
 function usage(): Usage {
     return { steps: 0, tokens: null, cost: null, tokenSamples: 0, costSamples: 0 };
@@ -76,6 +84,8 @@ export function summarize(history: History, query: ReportQuery, session: string,
         scope,
         enabled: history.enabled,
         days: history.days,
+        enabledSource: history.enabledSource ?? "builtin",
+        daysSource: history.daysSource ?? "builtin",
         since: history.since,
         gaps: history.gaps,
         executions: 0,
@@ -85,6 +95,7 @@ export function summarize(history: History, query: ReportQuery, session: string,
         failed: 0,
         interrupted: 0,
         unknown: 0,
+        blocked: 0,
         recoveryMs: null,
         nativeRetries: 0,
         manual: 0,
@@ -198,6 +209,14 @@ export function summarize(history: History, query: ReportQuery, session: string,
                     result.gaps++;
                     run.ambiguous = true;
                 }
+                break;
+            case "blocked":
+                finishStep(run);
+                if (included) {
+                    if (!run.inRange) result.executions++;
+                    result.blocked++;
+                }
+                runs.delete(fact.session);
                 break;
             default:
                 finish(run, fact.kind);

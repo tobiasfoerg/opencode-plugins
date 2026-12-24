@@ -17,7 +17,22 @@ export const paths = {
     otherFree: ["opencode/new#high", sol],
 };
 export type Agent = keyof typeof paths;
-type Session = { agent: Agent; model?: ModelRef };
+type Session = {
+    agent: Agent;
+    model?: ModelRef;
+    parentID?: string;
+    fork?: unknown;
+    location?: unknown;
+    projectID?: string;
+};
+export type Synthetic = {
+    id?: string;
+    sessionID: string;
+    type?: string;
+    resume?: boolean;
+    text: string;
+    description?: string;
+};
 type RouteRPC = {
     read(): Promise<Result<Settings>>;
     save(input: Save): Promise<Result<Settings>>;
@@ -29,9 +44,12 @@ export function unwrap<T extends object>(result: Result<T>): T {
     if ("error" in result) throw new Error(result.error);
     return result;
 }
-type Retry = Request & { error: { status: number }; decision: { retry: false } | { retry: true; delay: number } };
+type Retry = Request & {
+    error: { status: number; type?: string; message?: string };
+    decision: { retry: false } | { retry: true; delay: number };
+};
 type Hooks = {
-    prompt(input: { sessionID: string }): Promise<void>;
+    prompt(input: { sessionID: string; messageID?: string }): Promise<void>;
     "model.request"(input: Request & { kind: "primary" }): Promise<void>;
     retry(input: Retry): Promise<void>;
 };
@@ -66,6 +84,12 @@ export async function openServer(data = new Map<string, unknown>()) {
     } = {};
     const changes = new TransformStream();
     const writer = changes.writable.getWriter();
+    const routeEvents = new TransformStream();
+    const routeWriter = routeEvents.writable.getWriter();
+    const messages: Synthetic[] = [];
+    const messageIDs = new Set<string>();
+    let eventCounter = 0;
+    let promptCounter = 0;
     async function pin(sessionID: string, model: ModelRef) {
         const previous = sessions[sessionID].model;
         sessions[sessionID].model = model;
@@ -124,11 +148,22 @@ export async function openServer(data = new Map<string, unknown>()) {
                 hooks[key] = handler;
             },
             async get({ sessionID }: { sessionID: string }) {
-                return { ...sessions[sessionID] };
+                const session = sessions[sessionID];
+                if (!session) throw new Error("Session not found");
+                return { ...session, id: sessionID };
             },
             async switchModel({ sessionID, model }: { sessionID: string; model: ModelRef }) {
                 if (before.switchModel) await before.switchModel(sessionID);
                 await pin(sessionID, model);
+            },
+            async synthetic(input: Synthetic) {
+                if (input.id) {
+                    if (messageIDs.has(input.id)) return structuredClone(messages.find((item) => item.id === input.id));
+                    messageIDs.add(input.id);
+                }
+                const stored = { ...structuredClone(input), type: "synthetic" };
+                messages.push(stored);
+                return stored;
             },
         },
         rpc: {
@@ -139,15 +174,25 @@ export async function openServer(data = new Map<string, unknown>()) {
         },
         event: {
             subscribe({ signal, types }: { signal: AbortSignal; types: string[] }) {
-                if (!types.includes("session.model.selected")) return [];
+                if (types.includes("session.model.selected")) {
+                    signal.addEventListener(
+                        "abort",
+                        () => {
+                            void writer.close().catch(() => {});
+                        },
+                        { once: true },
+                    );
+                    return changes.readable;
+                }
+                if (!types.includes("session.step.started")) return [];
                 signal.addEventListener(
                     "abort",
                     () => {
-                        void writer.close();
+                        void routeWriter.close().catch(() => {});
                     },
                     { once: true },
                 );
-                return changes.readable;
+                return routeEvents.readable;
             },
         },
         command: { async transform() {} },
@@ -164,15 +209,25 @@ export async function openServer(data = new Map<string, unknown>()) {
         const result = await rpc.reset({ sessionID });
         if ("error" in result) throw new Error(result.error);
     }
-    async function prompt(sessionID: string, agent: Agent) {
+    async function prompt(sessionID: string, agent: Agent, messageID = `msg_prompt_${++promptCounter}`) {
         activate(sessionID, agent);
         try {
-            await hooks.prompt({ sessionID });
+            await hooks.prompt({ sessionID, messageID });
         } catch (error) {
             if (error instanceof Error && error.message.includes("cooling down")) return null;
             throw error;
         }
         return request(sessionID);
+    }
+    async function emit(type: string, data: Record<string, unknown>) {
+        eventCounter++;
+        await routeWriter.write({
+            id: typeof data.id === "string" ? data.id : `evt_${eventCounter}`,
+            type,
+            created: Date.now(),
+            data,
+        });
+        await new Promise((resolve) => setImmediate(resolve));
     }
     async function request(sessionID: string) {
         const { agent, model } = sessions[sessionID];
@@ -181,13 +236,18 @@ export async function openServer(data = new Map<string, unknown>()) {
         await hooks["model.request"]({ ...event, kind: "primary" });
         return event;
     }
-    async function fail(input: Request, decision?: Retry["decision"]) {
+    async function failEvent(input: Request, decision?: Retry["decision"], error: Retry["error"] = { status: 429 }) {
+        const event: Retry = { ...input, error, decision: decision ?? { retry: false } };
+        await hooks.retry(event);
+        return event;
+    }
+    async function fail(input: Request, decision?: Retry["decision"], error: Retry["error"] = { status: 429 }) {
         const initial = decision ?? { retry: false };
-        const event: Retry = { ...input, error: { status: 429 }, decision: initial };
+        const event: Retry = { ...input, error, decision: initial };
         await hooks.retry(event);
         // Without an explicit native policy, distinguish abstention from a veto.
         return !decision && event.decision === initial ? null : event.decision.retry;
     }
-    return { sessions, rpc, reset, prompt, request, fail, close: dispose, before, pin };
+    return { sessions, rpc, reset, prompt, request, fail, failEvent, emit, messages, close: dispose, before, pin };
 }
 export type Server = Awaited<ReturnType<typeof openServer>>;

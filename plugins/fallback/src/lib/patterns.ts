@@ -134,9 +134,17 @@ export function patternsOverlap(a: string, b: string, models: readonly ModelEntr
     return false;
 }
 
+export const CATCH_ALL = "*/*";
+
+// More-specific base pattern, ignoring the global last-resort catch-all.
+export function specificPattern(patterns: Record<string, string[]>, ref: string): string | undefined {
+    const best = bestPattern(patterns, ref);
+    return best === CATCH_ALL ? undefined : best;
+}
+
 export function applicablePattern(config: Config, ref: string): string | undefined {
     if (!config.patterns) return;
     const best = bestPattern(config.patterns, ref);
-    if (best === "*/*" && Object.hasOwn(config.providers, ref.split("/", 1)[0])) return;
+    if (best === CATCH_ALL && Object.hasOwn(config.providers, ref.split("/", 1)[0])) return;
     return best;
 }

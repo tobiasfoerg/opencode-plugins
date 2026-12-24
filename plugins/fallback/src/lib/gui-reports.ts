@@ -1,6 +1,6 @@
 import ui from "@opencode/ui";
 import { unavailable, type connect } from "./gui-client.ts";
-import type { Report, ReportChange, ReportQuery } from "./report-types.ts";
+import type { Report, ReportChange, ReportOverrideKey, ReportQuery, ReportSource } from "./report-types.ts";
 import { reportCSV, reportJSON, reportText, type Section } from "./report-view.ts";
 
 type Range = NonNullable<ReportQuery["range"]>;
@@ -16,6 +16,12 @@ function projectKeyFor(session: ReportSession) {
     const project = session.projectId || "";
     const directory = session.directory || "";
     return project || directory ? `${project}|${directory}` : session.id;
+}
+
+function sourceLabel(source: ReportSource | undefined) {
+    if (source === "override") return "Project override";
+    if (source === "options") return "Plugin options";
+    return "Built-in default";
 }
 
 function parseDay(text: string, end: boolean) {
@@ -164,8 +170,19 @@ export function registerReports(ctx: WindowContext, services: ReportServices) {
             return;
         }
         const input = { sessionID: context.session.id, ...change };
-        if (change.enabled || change.clear) {
+        const resetsOverrides = change.resetOverrides !== undefined;
+        if (change.enabled || change.clear || resetsOverrides) {
             const project = context.directory || target;
+            const reset = resetsOverrides
+                ? change.resetOverrides === true
+                    ? (["enabled", "days"] as ReportOverrideKey[])
+                    : (change.resetOverrides as string[]).filter(
+                          (name): name is ReportOverrideKey => name === "enabled" || name === "days",
+                      )
+                : [];
+            const resetEnabled = reset.includes("enabled");
+            const resetDays = reset.includes("days");
+            const allOverrides = resetEnabled && resetDays;
             dialogOpen = true;
             const confirmed = await Dialog.ConfirmAsync(
                 change.clear
@@ -175,11 +192,35 @@ export function registerReports(ctx: WindowContext, services: ReportServices) {
                           confirmLabel: "Clear events",
                           destructive: true,
                       }
-                    : {
-                          title: "Enable project collection?",
-                          body: `Resume local usage and fallback reports for project ${project} on ${target}? Only future events will be recorded.`,
-                          confirmLabel: "Enable collection",
-                      },
+                    : resetsOverrides
+                      ? {
+                            title: allOverrides
+                                ? "Reset all Reports overrides?"
+                                : resetEnabled
+                                  ? "Reset collection override?"
+                                  : "Reset retention override?",
+                            body: `${[
+                                resetEnabled
+                                    ? "Collection will follow plugin options or built-in defaults instead of this project override. This may resume collection."
+                                    : "",
+                                resetDays
+                                    ? "Retention will follow plugin options or built-in defaults instead of this project override."
+                                    : "",
+                            ]
+                                .filter(Boolean)
+                                .join(" ")} For project ${project} on ${target}. Report history is not cleared.`,
+                            confirmLabel: allOverrides
+                                ? "Reset all overrides"
+                                : resetEnabled
+                                  ? "Reset collection override"
+                                  : "Reset retention override",
+                            destructive: true,
+                        }
+                      : {
+                            title: "Enable project collection?",
+                            body: `Resume local usage and fallback reports for project ${project} on ${target}? Only future events will be recorded.`,
+                            confirmLabel: "Enable collection",
+                        },
             ).finally(() => {
                 dialogOpen = false;
             });
@@ -425,6 +466,8 @@ export function registerReports(ctx: WindowContext, services: ReportServices) {
         );
 
         if (report) {
+            const enabledSource = report.enabledSource ?? "builtin";
+            const daysSource = report.daysSource ?? "builtin";
             items.push(
                 row(
                     "report-export",
@@ -438,6 +481,9 @@ export function registerReports(ctx: WindowContext, services: ReportServices) {
                 ui.frame({ key: "report-body", w: "full", pad: 10, radius: 8, fill: "surface-1", gap: 6 }, [
                     ui.text(reportText(report, section), { mono: true, wrap: true, selectable: true }),
                 ]),
+                hint(
+                    `Collection: ${report.enabled ? "On" : "Off"} · Source: ${sourceLabel(enabledSource)} · Retention: ${report.days} days · Source: ${sourceLabel(daysSource)}`,
+                ),
             );
 
             items.push(
@@ -446,26 +492,32 @@ export function registerReports(ctx: WindowContext, services: ReportServices) {
                         {
                             id: "fallback-report-tracking",
                             title: "Collect usage and fallback events",
-                            description: report.enabled
-                                ? "On by default. Usage and fallback events stay on this server. Turn off to pause collection for this project."
-                                : "Collection is off for this project. Turn it on to record future events.",
+                            description: `${report.enabled ? "On" : "Off"} for this project · Source: ${sourceLabel(enabledSource)}. ${report.enabled ? "Usage and fallback events stay on this server." : "Turn it on to record future events."}`,
                         },
-                        ui.switch({
-                            key: "report-collection-toggle",
-                            checked: report.enabled,
-                            disabled: reportDisabled,
-                            label: "Collect project events",
-                            onChange: v.Handler((event) => {
-                                if (reportDisabled) return;
-                                return mutate({ enabled: event.checked === true });
+                        ui.row({ key: "report-tracking-row", gap: 6, align: "center", wrap: true }, [
+                            ui.switch({
+                                key: "report-collection-toggle",
+                                checked: report.enabled,
+                                disabled: reportDisabled,
+                                label: "Collect project events",
+                                onChange: v.Handler((event) => {
+                                    if (reportDisabled) return;
+                                    return mutate({ enabled: event.checked === true });
+                                }),
                             }),
-                        }),
+                            button(
+                                "report-reset-enabled",
+                                "Reset enabled",
+                                () => mutate({ resetOverrides: ["enabled"] }, "Collection override reset"),
+                                reportDisabled || enabledSource !== "override",
+                            ),
+                        ]),
                     ),
                     ui.settingsRow(
                         {
                             id: "fallback-report-retention",
                             title: "Retention days",
-                            description: "Keep collected events for 1 to 90 days.",
+                            description: `Keep collected events for 1 to 90 days. Effective: ${report.days} days · Source: ${sourceLabel(daysSource)}.`,
                         },
                         ui.row({ key: "report-retention-row", gap: 6, align: "center", wrap: true }, [
                             ui.field({
@@ -481,7 +533,28 @@ export function registerReports(ctx: WindowContext, services: ReportServices) {
                                 reportDisabled || !retentionDirty,
                                 "primary",
                             ),
+                            button(
+                                "report-reset-days",
+                                "Reset retention",
+                                () => mutate({ resetOverrides: ["days"] }, "Retention override reset"),
+                                reportDisabled || daysSource !== "override",
+                            ),
                         ]),
+                    ),
+                    ui.settingsRow(
+                        {
+                            id: "fallback-report-reset-overrides",
+                            title: "Reset Reports overrides",
+                            description:
+                                "Use plugin options or built-in defaults for collection and retention in this project. Stored history is not cleared.",
+                        },
+                        button(
+                            "report-reset-overrides",
+                            "Reset all overrides",
+                            () => mutate({ resetOverrides: true }, "Reports overrides reset"),
+                            reportDisabled || (enabledSource !== "override" && daysSource !== "override"),
+                            "danger",
+                        ),
                     ),
                     ui.settingsRow(
                         {

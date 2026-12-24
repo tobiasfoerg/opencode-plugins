@@ -1,13 +1,65 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Plugin } from "@opencode/plugin";
 import { format, object } from "./chains.ts";
+import { notifications, type Notifications } from "./notify.ts";
 import { summarize, type Fact, type History } from "./report.ts";
-import type { ReportChange, ReportQuery } from "./report-types.ts";
+import type { ReportChange, ReportOverrideKey, ReportOverrides, ReportQuery } from "./report-types.ts";
 import type { ModelRef } from "./types.ts";
 
 const digest = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 32);
 const day = 86400000;
 const limit = 2048;
+const defaultEnabled = true;
+const defaultDays = 30;
+
+function readReportOptions(ctx: Plugin.Context): ReportOverrides {
+    const raw = (ctx.options as { reports?: unknown } | undefined)?.reports;
+    if (raw === undefined) return {};
+    if (!object(raw) || Object.keys(raw).some((name) => name !== "enabled" && name !== "days"))
+        throw new Error("Invalid report options.");
+    const options: ReportOverrides = {};
+    if (raw.enabled !== undefined) {
+        if (typeof raw.enabled !== "boolean") throw new Error("Invalid report options.");
+        options.enabled = raw.enabled;
+    }
+    if (raw.days !== undefined) {
+        if (!Number.isInteger(raw.days) || (raw.days as number) < 1 || (raw.days as number) > 90)
+            throw new Error("Invalid report options.");
+        options.days = raw.days as number;
+    }
+    return options;
+}
+
+function readOverrides(value: unknown): ReportOverrides {
+    if (
+        !object(value) ||
+        Object.keys(value).some((name) => name !== "enabled" && name !== "days") ||
+        (value.enabled !== undefined && typeof value.enabled !== "boolean") ||
+        (value.days !== undefined &&
+            (!Number.isInteger(value.days) || (value.days as number) < 1 || (value.days as number) > 90))
+    )
+        throw new Error("Invalid report history.");
+    const overrides: ReportOverrides = {};
+    if (value.enabled !== undefined) overrides.enabled = value.enabled;
+    if (value.days !== undefined) overrides.days = value.days as number;
+    return overrides;
+}
+
+function applyPreferences(history: History, overrides: ReportOverrides, options: ReportOverrides) {
+    history.enabled = overrides.enabled ?? options.enabled ?? defaultEnabled;
+    history.days = overrides.days ?? options.days ?? defaultDays;
+    history.enabledSource =
+        overrides.enabled !== undefined ? "override" : options.enabled !== undefined ? "options" : "builtin";
+    history.daysSource = overrides.days !== undefined ? "override" : options.days !== undefined ? "options" : "builtin";
+}
+
+function resetKeys(value: unknown): ReportOverrideKey[] | undefined {
+    if (value === undefined) return;
+    if (value === true) return ["enabled", "days"];
+    if (!Array.isArray(value) || value.some((name) => name !== "enabled" && name !== "days"))
+        throw new Error("Invalid report settings.");
+    return [...new Set(value)] as ReportOverrideKey[];
+}
 // Separate from the configuration and route barriers. Never wait for this
 // queue from a prompt, switch, retry, or dispatch hook.
 const queues = new Map<string, Promise<void>>();
@@ -19,7 +71,13 @@ function interruptCoverage(history: History) {
     const open = new Set<string>();
     for (const f of history.facts) {
         if (f.kind === "begin") open.add(f.session);
-        if (f.kind === "success" || f.kind === "failure" || f.kind === "interrupt" || f.kind === "gap")
+        if (
+            f.kind === "success" ||
+            f.kind === "failure" ||
+            f.kind === "blocked" ||
+            f.kind === "interrupt" ||
+            f.kind === "gap"
+        )
             open.delete(f.session);
     }
     for (const session of open) history.facts.push({ kind: "gap", session, at: Date.now(), id: randomUUID() });
@@ -30,12 +88,16 @@ export function reports(
     ctx: Plugin.Context,
     signal: AbortSignal,
     defaultModel?: (agent: string) => Promise<ModelRef | null | undefined>,
+    sharedNotifications?: Notifications,
 ) {
+    const notify = sharedNotifications ?? notifications(ctx, signal);
+    const options = readReportOptions(ctx);
     const directory = ctx.location?.directory;
     const started = Date.now();
     const workspace = ctx.location?.workspaceID;
     const key = `reports/v1/${digest(JSON.stringify([ctx.location?.project.id, directory, workspace]))}`;
     const deletions = new Set<string>();
+    let overrides: ReportOverrides = {};
     type Observation = { fact: Fact; beginID?: string };
     let batch: { tail: Promise<void>; items: Observation[] } | undefined;
     let pending = 0;
@@ -56,18 +118,44 @@ export function reports(
     }
     async function load(): Promise<History> {
         const data = await ctx.storage.get(key);
-        if (data === undefined) return { enabled: true, days: 30, since: started, gaps: 0, facts: [] };
-        if (
-            !object(data) ||
-            !Array.isArray(data.facts) ||
-            (data.enabled !== undefined && typeof data.enabled !== "boolean") ||
-            !Number.isInteger(data.days) ||
-            typeof data.gaps !== "number"
-        )
+        if (data === undefined) {
+            overrides = {};
+            const history: History = {
+                enabled: false,
+                days: defaultDays,
+                since: started,
+                gaps: 0,
+                facts: [],
+            };
+            applyPreferences(history, overrides, options);
+            if (!history.enabled) history.since = null;
+            return history;
+        }
+        if (!object(data) || !Array.isArray(data.facts) || typeof data.gaps !== "number")
             throw new Error("Invalid report history.");
-        const history = data as History;
+        if (Object.hasOwn(data, "overrides")) {
+            overrides = readOverrides(data.overrides);
+        } else {
+            if (
+                (data.enabled !== undefined && typeof data.enabled !== "boolean") ||
+                !Number.isInteger(data.days) ||
+                (data.days as number) < 1 ||
+                (data.days as number) > 90
+            )
+                throw new Error("Invalid report history.");
+            overrides = {};
+            if (data.enabled === false) overrides.enabled = false;
+            if ((data.days as number) !== defaultDays) overrides.days = data.days as number;
+        }
+        const history: History = {
+            enabled: false,
+            days: defaultDays,
+            since: typeof data.since === "number" ? data.since : null,
+            gaps: data.gaps,
+            facts: data.facts as Fact[],
+        };
         const previousCoverage = history.since != null || history.facts.length > 0;
-        history.enabled ??= true;
+        applyPreferences(history, overrides, options);
         if (history.enabled) history.since ??= started;
         if (deletions.size) history.facts = history.facts.filter((f) => !deletions.has(f.session));
         if (missed.has(key) && history.enabled && previousCoverage) {
@@ -88,7 +176,12 @@ export function reports(
         }
         if (dirty || deletions.size || (missed.has(key) && history.enabled)) {
             missed.delete(key);
-            await ctx.storage.set(key, history);
+            await ctx.storage.set(key, {
+                overrides: { ...overrides },
+                since: history.since,
+                gaps: history.gaps,
+                facts: history.facts,
+            });
             deletions.clear();
         }
         if (history.enabled) disabled.delete(key);
@@ -116,21 +209,25 @@ export function reports(
         });
     }
     async function change(input: ReportChange) {
-        const { days, enabled: active, clear, sessionID } = input;
+        const { days, enabled: active, clear, sessionID, resetOverrides } = input;
         if (
             (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 90)) ||
             (active !== undefined && typeof active !== "boolean") ||
             (clear !== undefined && typeof clear !== "boolean")
         )
             throw new Error("Invalid report settings.");
+        const reset = resetKeys(resetOverrides);
         await check(sessionID);
         return queue(async () => {
             const history = await load();
-            if (days !== undefined) history.days = days;
-            if (active !== undefined) {
-                if (!active && history.enabled) interruptCoverage(history);
-                history.enabled = active;
+            const wasEnabled = history.enabled;
+            if (reset) {
+                for (const name of reset) delete overrides[name];
             }
+            if (days !== undefined) overrides.days = days;
+            if (active !== undefined) overrides.enabled = active;
+            applyPreferences(history, overrides, options);
+            if (wasEnabled && !history.enabled) interruptCoverage(history);
             if (clear) {
                 history.facts = [];
                 history.since = null;
@@ -243,12 +340,15 @@ export function reports(
         });
         for await (const event of events) {
             if (
-                disabled.has(key) ||
-                (event.location &&
-                    (event.location.directory !== directory ||
-                        (event.location.workspaceID !== undefined && event.location.workspaceID !== workspace)))
+                event.location &&
+                (event.location.directory !== directory ||
+                    (event.location.workspaceID !== undefined && event.location.workspaceID !== workspace))
             )
                 continue;
+            const blocked =
+                event.type === "session.execution.failed" && event.data.error?.type === "provider.content-filter";
+            if (blocked) void notify.contentFilter(event.data.sessionID, event.id).catch(() => {});
+            if (disabled.has(key)) continue;
             const base = { id: digest(event.id), session: digest(event.data.sessionID), at: event.created };
             switch (event.type) {
                 case "session.execution.started":
@@ -258,7 +358,7 @@ export function reports(
                     record({ ...base, kind: "success" });
                     break;
                 case "session.execution.failed":
-                    record({ ...base, kind: "failure" });
+                    record({ ...base, kind: blocked ? "blocked" : "failure" });
                     break;
                 case "session.execution.interrupted":
                     record({ ...base, kind: "interrupt" });

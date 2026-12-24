@@ -11,7 +11,13 @@ export type Config = {
 };
 export type ModelRef = { providerID: string; id: string; variant?: string };
 export type ModelEntry = { providerID: string; id: string; variants: string[] };
-export type Save = { revision: string; config: Config };
+export type Save = {
+    revision: string;
+    config: Config;
+    sources?: Record<string, "ui" | "options" | "default">;
+    legacy?: boolean;
+    resetOverrides?: true | string[];
+};
 export type Settings = Save & {
     agents: string[];
     models: ModelEntry[];
@@ -31,6 +37,7 @@ export type Status = {
     cooldowns: Cooldowns;
     disabled?: boolean;
     lastFailure?: LastFailure;
+    attempted?: string[];
     diagnostics?: string[];
 };
 export type Methods = {

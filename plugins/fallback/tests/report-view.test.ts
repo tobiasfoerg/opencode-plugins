@@ -19,13 +19,14 @@ const report: Report = {
     cost: 0.0123,
     tokenSamples: 3,
     costSamples: 2,
-    executions: 3,
+    executions: 4,
     affected: 3,
     hops: 2,
     recovered: 1,
     failed: 1,
     interrupted: 0,
     unknown: 1,
+    blocked: 1,
     recoveryMs: 1250,
     nativeRetries: 2,
     manual: 1,
@@ -62,7 +63,7 @@ test("report text covers totals, quality gaps and each detail section", () => {
         "Coverage gaps: 2",
         "Cost: $0.0123",
         "Cost coverage: 2 / 4 (50.0%)",
-        "Executions: 3",
+        "Executions: 4",
         "Affected executions: 3",
         "Recovery rate: 33.3%",
         "Fallback hops: 2",
@@ -70,6 +71,7 @@ test("report text covers totals, quality gaps and each detail section", () => {
         "Failed: 1",
         "Interrupted: 0",
         "Unknown outcomes: 1",
+        "Blocked: 1",
         "Average recovery time: 1.3s",
         "Native retries: 2",
         "Non-plugin model selections: 1",
@@ -81,13 +83,19 @@ test("report text covers totals, quality gaps and each detail section", () => {
     assert.match(reportText(report, "Models"), /selected provider\/model/);
     assert.match(reportText(report, "Agents"), /agent · child/);
     assert.match(reportText(report, "Fallbacks"), /a\/model → b\/model · rate limit · 2/);
+    const standalone = { ...report, executions: 1, affected: 0, recovered: 0, failed: 0, unknown: 0, blocked: 1 };
+    const standaloneText = reportText(standalone);
+    assert.match(standaloneText, /Blocked: 1/);
+    assert.doesNotMatch(standaloneText, /Recovery rate/);
 });
 
 test("report CSV escapes spreadsheet formulas and quotes", () => {
     const csv = reportCSV(report);
     assert.match(csv, /"'=cmd\|""\/C calc""!A0"/);
     assert.match(csv, /"rate limit"/);
+    assert.match(csv, /"blocked","1"/);
     assert.equal(reportJSON(report), JSON.stringify(report, null, 2));
+    assert.match(reportJSON(report), /"blocked": 1/);
 });
 
 test("fallback_report accepts only a session range and returns aggregate totals", async () => {
@@ -133,6 +141,7 @@ test("fallback_report accepts only a session range and returns aggregate totals"
     assert.equal(response.steps, report.steps);
     assert.equal(response.cost, report.cost);
     assert.equal(response.executions, report.executions);
+    assert.equal(response.blocked, report.blocked);
     assert.equal("models" in response || "agents" in response || "fallbacks" in response, false);
     assert.equal("since" in response || "gaps" in response || "days" in response, false);
     assert.equal(JSON.stringify(response).includes("sensitive-session-id"), false);

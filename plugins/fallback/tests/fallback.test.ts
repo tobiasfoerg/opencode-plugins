@@ -169,7 +169,7 @@ test("classify retryable provider failures conservatively", () => {
     assert(!temporary({ message: "bad request" }));
 });
 
-test("native storage uses options until first save, protects revisions and leaves routes untouched", async () => {
+test("native storage layers changes over options, protects revisions and leaves routes untouched", async () => {
     const values = new Map<string, unknown>([["route/s", { agent: "helper" }]]);
     const storage: StorageDomain = {
         async get(key) {
@@ -206,9 +206,10 @@ test("native storage uses options until first save, protects revisions and leave
     assert.deepEqual(restored.config, config);
     assert.deepEqual(values.get("route/s"), { agent: "helper" });
     await assert.rejects(b.saveConfig(initial), /Reload/);
-    const invalid = { ...restored, config: { cooldownSeconds: 0 } } as unknown as Save;
+    const stored = structuredClone(values.get("config"));
+    const invalid = { ...(await b.readConfig()), config: { cooldownSeconds: 0 } } as unknown as Save;
     await assert.rejects(b.saveConfig(invalid), /Cooldown/);
-    assert.deepEqual(values.get("config"), config);
+    assert.deepEqual(values.get("config"), stored);
     values.set("config", null);
     await assert.rejects(a.readConfig(), /Expected/);
     assert.equal(values.get("config"), null);

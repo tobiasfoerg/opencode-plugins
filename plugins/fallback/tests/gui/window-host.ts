@@ -204,6 +204,7 @@ export function createWindowHost(setup: (ctx: unknown) => void): MockWindowHost 
             failed: 1,
             interrupted: 0,
             unknown: 0,
+            blocked: 1,
             recoveryMs: 1500,
             nativeRetries: 2,
             manual: 1,
@@ -278,6 +279,7 @@ export function createWindowHost(setup: (ctx: unknown) => void): MockWindowHost 
         report.failed = 0;
         report.interrupted = 0;
         report.unknown = 0;
+        report.blocked = 0;
         report.recoveryMs = null;
         report.nativeRetries = 0;
         report.manual = 0;

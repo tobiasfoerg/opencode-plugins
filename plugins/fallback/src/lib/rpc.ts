@@ -1,6 +1,12 @@
 import { Rpc } from "@opencode/plugin/rpc";
 
 const object = { type: "object" } as const;
+const resetOverrides = {
+    anyOf: [
+        { type: "boolean", enum: [true] },
+        { type: "array", items: { type: "string" }, minItems: 1 },
+    ],
+} as const;
 const session = {
     input: {
         ...object,
@@ -37,6 +43,7 @@ export default Rpc.define({
                     enabled: { type: "boolean" },
                     days: { type: "integer", minimum: 1, maximum: 90 },
                     clear: { type: "boolean" },
+                    resetOverrides,
                 },
             },
         },
@@ -46,6 +53,7 @@ export default Rpc.define({
                 ...object,
                 properties: {
                     revision: { type: "string" },
+                    resetOverrides,
                     config: { ...object, required: ["agents", "providers", "cooldownSeconds"] },
                 },
                 required: ["revision", "config"],

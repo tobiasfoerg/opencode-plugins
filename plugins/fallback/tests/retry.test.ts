@@ -17,6 +17,23 @@ function deferred() {
     return { promise, resolve };
 }
 
+test("a content filter vetoes native retry even on HTTP 200 without touching the route", async () => {
+    const app = await openServer(new Map());
+    try {
+        const request = requireRequest(await app.prompt("s", "general"));
+        const before = await app.rpc.status({ sessionID: "s" });
+        for (const status of [200, 429, 503]) {
+            assert.equal(
+                await app.fail(request, { retry: true, delay: 0 }, { status, type: "provider.content-filter" }),
+                false,
+            );
+        }
+        assert.deepEqual(await app.rpc.status({ sessionID: "s" }), before);
+    } finally {
+        await app.close();
+    }
+});
+
 test("a replacement and cooldown saved from another project during lookup apply to this retry", async () => {
     const data = new Map();
     const app = await openServer(data);

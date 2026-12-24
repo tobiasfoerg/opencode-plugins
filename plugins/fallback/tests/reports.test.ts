@@ -64,6 +64,18 @@ test("multi-hop recovery requires an observed matching backup and terminal succe
     assert.deepEqual([paused.unknown, paused.failed], [1, 0]);
 });
 
+test("standalone blocks count without affecting recovery; blocks after a hop replace technical outcomes", () => {
+    const trace: Fact[] = [facts[0], facts[1], { kind: "blocked", id: "x", at: 103, session: sessionID }];
+    for (let mask = 0; mask < 8; mask++) {
+        const r = summary(trace.filter((_, i) => mask & (1 << i)));
+        assert.equal(r.affected, Number((mask & 3) === 3));
+        assert.equal(r.unknown, Number(mask === 3));
+        assert.equal(r.failed + r.interrupted + r.recovered, 0);
+        assert.equal(r.blocked, Number((mask & 5) === 5));
+        assert.ok(r.blocked <= r.executions);
+    }
+});
+
 test("all 256 subsets of a recovery trace balance, including missing events", () => {
     for (let mask = 0; mask < 256; mask++) {
         const r = summary(facts.filter((_, i) => mask & (1 << i)));
@@ -201,6 +213,17 @@ test("default-on, scoped, serialized, deduplicated and sanitized reports survive
     assert.equal(writes, 1);
     await api.change({ ...query, clear: true });
     assert.equal((await api.read(query)).cooldown, 0);
+    await event("execution.started", "filtered");
+    await event("execution.failed", "filtered", {
+        error: {
+            type: "provider.content-filter",
+            status: 200,
+            message: "cyber_policy",
+            response: { body: "raw-fixture" },
+        },
+    });
+    assert.equal((await api.read(project)).blocked, 1);
+    assert.doesNotMatch(JSON.stringify([...store]), /cyber_policy|raw-fixture/);
     await event("execution.started", "overflow");
     api.hop("overflow", "build", "stub/first", "stub/test", "HTTP 429", 1, Date.now());
     await api.read(query);
@@ -221,6 +244,75 @@ test("default-on, scoped, serialized, deduplicated and sanitized reports survive
     assert.deepEqual([overflow.unknown, overflow.recovered], [1, 0]);
     await writer.close();
     controller.abort();
+});
+
+test("policy notices verify both sessions and never copy error data, even when Reports is off", async () => {
+    const location = { directory: "/blocked", project: { id: "project" } };
+    const controller = new AbortController();
+    const messages: { id: string; sessionID: string; resume: boolean }[] = [];
+    const store: unknown[] = [];
+    const error = {
+        type: "provider.content-filter",
+        status: 200,
+        message: "cyber_policy",
+        response: { body: "raw-fixture" },
+    };
+    const failure = (sessionID: string) => ({
+        id: `event-${sessionID}`,
+        type: "session.execution.failed",
+        created: Date.now(),
+        location,
+        data: { sessionID, error },
+    });
+    const ctx = {
+        location,
+        session: {
+            async get({ sessionID: id }: { sessionID: string }) {
+                if (id === "missing") throw new Error("No parent");
+                return {
+                    id,
+                    location: id === "foreign" ? { ...location, workspaceID: "elsewhere" } : location,
+                    projectID: id === "other" ? "another" : "project",
+                    parentID: (
+                        {
+                            child: "parent",
+                            orphan: "missing",
+                            fork: "parent",
+                            cross: "foreign",
+                            outside: "other",
+                        } as Record<string, string>
+                    )[id],
+                    fork: id === "fork" ? {} : undefined,
+                };
+            },
+            async synthetic(input: (typeof messages)[number]) {
+                messages.push(input);
+            },
+        },
+        storage: {
+            async get() {
+                return { enabled: false, days: 30, since: null, gaps: 0, facts: [] };
+            },
+            async set(_: string, value: unknown) {
+                store.push(value);
+            },
+        },
+        event: {
+            subscribe: () => ["child", "child", "orphan", "fork", "cross", "outside", "foreign", "other"].map(failure),
+        },
+    };
+    const api = reports(ctx as unknown as Parameters<typeof reports>[0], controller.signal);
+    try {
+        await new Promise((resolve) => setImmediate(resolve));
+        const distinct = new Map(messages.map((m) => [m.id, m.sessionID]));
+        assert.deepEqual([...distinct.values()].sort(), ["child", "cross", "fork", "orphan", "outside", "parent"]);
+        assert(messages.every((m) => m.resume === false));
+        assert.doesNotMatch(JSON.stringify(messages), /cyber_policy|raw-fixture/);
+        assert.equal((await api.read({ sessionID: "child" })).blocked, 0);
+        assert.deepEqual(store, []);
+    } finally {
+        controller.abort();
+    }
 });
 
 test("startup queues observations until the saved choice is known and preserves retention", async () => {

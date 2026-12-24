@@ -1,11 +1,32 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Model, Plugin, Provider } from "@opencode/plugin";
 import type { AgentEditor } from "@opencode/plugin/promise/agent";
-import { available, catalog, chainFor, format, key, object, parseRef, recover, ruleFor, validate } from "./chains.ts";
-import { isStored, ref, routeKey, serverRoutes, type Selection, type Session } from "./server-routes.ts";
+import {
+    available,
+    catalog,
+    chainFor,
+    cleanAttempted,
+    format,
+    key,
+    object,
+    parseRef,
+    recover,
+    ruleFor,
+    validate,
+} from "./chains.ts";
+import {
+    isStored,
+    ref,
+    routeAttempted,
+    routeKey,
+    serverRoutes,
+    type Selection,
+    type Session,
+} from "./server-routes.ts";
 import { createServerCatalog, sameCatalog } from "./server-catalog.ts";
 import { serverRetry } from "./server-retry.ts";
 import { reports } from "./server-reports.ts";
+import { notifications } from "./notify.ts";
 import { reportText } from "./report-view.ts";
 import type { ReportQuery, ReportChange } from "./report-types.ts";
 import { diagnostics, isDisabled } from "./rules.ts";
@@ -36,6 +57,7 @@ export default Plugin.define({
         const { readConfig, saveConfig, withConfig, withReader } = configStore(ctx);
         let config = validate({});
         let revision = "";
+        let origin: Pick<Save, "sources" | "legacy"> = {};
         let models: ModelEntry[] = [];
         let registered = false;
         const primary = new WeakMap<ModelRef, string | false>();
@@ -132,6 +154,7 @@ export default Plugin.define({
                 config = saved.config;
                 models = next;
                 revision = saved.revision;
+                origin = { sources: saved.sources, legacy: saved.legacy };
                 try {
                     if (!registered) {
                         await ctx.agent.transform(assign);
@@ -227,7 +250,11 @@ export default Plugin.define({
         // The built-in config plugin creates custom agents *after* user plugin
         // setup. Register once the catalog settles (or at first use).
         const controller = new AbortController();
-        const history = reports(ctx, controller.signal, defaultModel);
+        const notifier = notifications(ctx, controller.signal);
+        notifier.watch().catch(() => {
+            if (!controller.signal.aborted) console.warn("fallback: notification watcher stopped.");
+        });
+        const history = reports(ctx, controller.signal, defaultModel, notifier);
         const command = fallbackCommand(ctx.session.form, {
             settings,
             status,
@@ -321,7 +348,7 @@ export default Plugin.define({
         async function settings(input?: Save): Promise<Result<Settings>> {
             try {
                 const committed = await sync(input);
-                const snapshot = { ...(committed ?? { config, revision }), models };
+                const snapshot = { ...(committed ?? { config, revision, ...origin }), models };
                 const list = await ctx.agent.list();
                 const fallback = list.data.some((agent) => !agent.model && agent.mode === "primary")
                     ? await ctx.model.default().catch(() => undefined)
@@ -371,6 +398,7 @@ export default Plugin.define({
             const rule = ruleFor(config, agent, route?.provider || selected?.providerID, source);
             const chain = rule?.chain ?? [];
             const active = rule && !rule.disabled;
+            const attempted = route ? routeAttempted(route) : [];
             return {
                 agent: agent || null,
                 selected: selected ? format(selected) : null,
@@ -379,6 +407,7 @@ export default Plugin.define({
                 chain,
                 diagnostics: diagnostics(chain, models),
                 ...(route?.lastFailure && { lastFailure: route.lastFailure }),
+                ...(attempted.length && { attempted }),
                 preferred: active && route && route.target !== route.preferred ? route.preferred : null,
                 cooldowns: active
                     ? Object.fromEntries(Object.entries(route?.failed || {}).filter(([, until]) => until > Date.now()))
@@ -415,7 +444,18 @@ export default Plugin.define({
             save: async (input) => {
                 if (!object(input) || typeof input.revision !== "string") return { error: "Missing revision." };
                 try {
-                    return settings({ config: validate(input.config), revision: input.revision });
+                    const reset = input.resetOverrides;
+                    if (
+                        reset !== undefined &&
+                        reset !== true &&
+                        !(Array.isArray(reset) && reset.length && reset.every((key) => typeof key === "string"))
+                    )
+                        return { error: "Invalid reset selection." };
+                    return settings({
+                        config: validate(input.config),
+                        revision: input.revision,
+                        ...(reset ? { resetOverrides: reset as true | string[] } : {}),
+                    });
                 } catch (error) {
                     return { error: error instanceof Error ? error.message : "Invalid settings." };
                 }
@@ -433,6 +473,13 @@ export default Plugin.define({
             await registration.events.emit("switched", notice).catch(() => {
                 console.warn("fallback: could not deliver switch notification.");
             });
+        }
+        async function notifyRetry(notice: SwitchNotice) {
+            notifier.switched(notice);
+            await notify(notice);
+        }
+        async function exhausted(input: Parameters<typeof notifier.fail>[0]) {
+            notifier.fail(input);
         }
         await ctx.tool.transform((editor) =>
             registerTools(editor, { settings, status, usage: history.read, approve: command.approve }),
@@ -480,6 +527,7 @@ export default Plugin.define({
                     preferred: target,
                     target,
                     failed: {},
+                    attempted: cleanAttempted([target]),
                 });
                 return options.capture ? await captureSnapshot(sessionID) : undefined;
             }
@@ -488,8 +536,10 @@ export default Plugin.define({
             if (!stored && Object.hasOwn(config.agents, agent) && isDisabled(config, "agents", agent))
                 return done({ info, selection: current });
             const selected = route?.manual ? undefined : await defaultModel(agent, options.defaults);
-            const provider = route?.manual ? route.provider : selected?.providerID;
-            const source = route?.manual ? route.preferred : selected ? format(selected) : undefined;
+            // Keep the persisted origin across prompt admission so a backup's
+            // own pattern or a changed default cannot replace the source chain.
+            const provider = route ? route.provider : selected?.providerID;
+            const source = route ? (route.source ?? route.preferred) : selected ? format(selected) : undefined;
             const chain = chainFor(config, agent, provider, source);
             const manual = route?.manual || false;
             const preferred = route?.manual
@@ -519,6 +569,13 @@ export default Plugin.define({
             if (!stored && selected && format(next) === format(selected) && format(next) === preferred)
                 return done({ info, selection: current });
             const target = format(next);
+            // A genuinely new user prompt resets the per-turn attempted set.
+            // Keep active cooldowns in both fields so none can be revisited.
+            const attempted = reset ? cleanAttempted([target]) : cleanAttempted([target, ...Object.keys(failed)]);
+            const priorAttempted = route?.attempted ? cleanAttempted(route.attempted) : undefined;
+            const sameAttempted =
+                priorAttempted?.length === attempted.length &&
+                priorAttempted?.every((ref, index) => ref === attempted[index]);
             if (
                 route &&
                 stored?.target === target &&
@@ -527,6 +584,7 @@ export default Plugin.define({
                 route.provider === provider &&
                 route.source === source &&
                 Object.keys(failed).length === Object.keys(route.failed).length &&
+                sameAttempted &&
                 !(reset && route.lastFailure)
             )
                 return done({ info, selection: current });
@@ -538,6 +596,7 @@ export default Plugin.define({
                 manual,
                 target,
                 failed,
+                attempted,
                 ...(!reset && route?.lastFailure && { lastFailure: route.lastFailure }),
             });
             if (!applied) throw new Unavailable("Session selection changed. Retry with your selected model.");
@@ -554,7 +613,8 @@ export default Plugin.define({
             return options.capture ? await captureSnapshot(sessionID) : undefined;
         }
 
-        await ctx.session.hook("prompt", async ({ sessionID }) => {
+        await ctx.session.hook("prompt", async ({ sessionID, messageID }) => {
+            notifier.turn(sessionID, messageID);
             // Do not admit a prompt on a stale pin when its rule no longer permits it.
             try {
                 await serialize(sessionID, () => onPrompt(sessionID));
@@ -564,6 +624,7 @@ export default Plugin.define({
                     error instanceof Unavailable
                         ? error.message
                         : "Could not apply Fallback settings. Check /fallback edit.";
+                await notifier.blocked({ sessionID, reason, kind: "blocked" });
                 await registration.events.emit("blocked", { sessionID, reason }).catch(() => {});
                 throw error;
             }
@@ -589,6 +650,7 @@ export default Plugin.define({
             });
             if (allowed) return;
             const reason = "Fallback selection changed. Retry with the updated settings.";
+            notifier.fail({ sessionID, agent, model: format(model), reason, kind: "blocked" });
             await registration.events.emit("blocked", { sessionID, reason }).catch(() => {});
             throw new Unavailable(reason);
         });
@@ -609,7 +671,8 @@ export default Plugin.define({
             session,
             selection,
             select,
-            notify,
+            notify: notifyRetry,
+            exhausted,
         });
         await ctx.session.hook("retry", async (event) => {
             try {
