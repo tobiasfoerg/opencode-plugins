@@ -5,4 +5,4 @@ version = "0.1.0"
 contract = "1.22"
 description = "Choose primary and backup models for agents and providers."
 entry = "gui.ts"
-capabilities = ["server-rpc"]
+capabilities = ["server-rpc", "workspace-write"]

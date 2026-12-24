@@ -33,6 +33,8 @@ Use `type: description` or `type(scope): description`. Prefer the plugin slug as
 
 Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`.
 
+[Release Please](RELEASING.md#release-pull-requests) groups changes by plugin directory on `main`. Keep the reviewed Conventional Commit title when squashing. A release PR proposes a version and changelog for one plugin. Publishing still requires a separately approved tag.
+
 ```text
 fix(fallback): preserve manual model selections
 feat(sample-clock)!: change the timezone format
@@ -61,4 +63,4 @@ Every plugin starts with a server, a unit test, shared TypeScript settings, rele
 | `--rpc`   | A typed status method and public RPC contract                 |
 | `--tear`  | A generated-input test for server setup that runs with Vitest |
 
-Passing `--name` skips the feature questions. Vite+ installs dependencies and formats the new package. The [local generator](generators/plugin/) refuses existing directories and does not support `--transition`. Follow the [plugin layout](plugins/AGENTS.md), update the plugin’s README and changelog, and add it to the table above. Commit the updated workspace lockfile with the plugin.
+Passing `--name` skips the feature questions. Vite+ installs dependencies and formats the new package. The [local generator](generators/plugin/) refuses existing directories and does not support `--transition`. Follow the [plugin layout](plugins/AGENTS.md), update the plugin’s README and changelog, and add it to the table above. Commit the updated workspace lockfile with the plugin. [Register it for release PRs](RELEASING.md#register-a-plugin) after its first publication.

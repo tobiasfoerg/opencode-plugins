@@ -34,6 +34,8 @@ vi.mock("@opencode/ui", () => {
                 make("settingsRow", props, children),
             field: (props: Record<string, unknown>) => make("field", props),
             select: (props: Record<string, unknown>) => make("select", props),
+            tabs: (props: Record<string, unknown>) => make("tabs", props),
+            switch: (props: Record<string, unknown>) => make("switch", props),
         },
     };
 });

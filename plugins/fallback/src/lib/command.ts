@@ -9,7 +9,7 @@ type Field = Parameters<Forms["create"]>[0]["fields"][number];
 type Answer = string | string[];
 type Pending = { id: string; finish: (value?: Answer) => void };
 type Actions = {
-    report(sessionID: string): Promise<void>;
+    report(sessionID: string, range?: string): Promise<void>;
     settings(input?: Save): Promise<Result<Settings>>;
     status(id: string): Promise<Status>;
     reset(id: string): Promise<Result<Status>>;
@@ -95,6 +95,9 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
     async function execute({ sessionID, prompt }: { sessionID: string; prompt: { text: string } }) {
         const [verb, ...args] = prompt.text.trim().split(/\s+/);
         if (verb.toLowerCase() === "show") return actions.report(sessionID);
+        if (verb.toLowerCase() === "report") {
+            return actions.report(sessionID, args.join(" ").toLowerCase() || "7d");
+        }
         if (pending.has(sessionID)) throw new Error("Finish or dismiss the open Fallback form first.");
         // Return the command response as soon as the first form is visible.
         // A mobile client may wait for that response before accepting input.
@@ -147,7 +150,7 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
                 key: "choice",
                 type: "string",
                 required: true,
-                title: message,
+                title: "Session usage",
                 description: message,
                 options: [{ value: "done", label: "Done" }],
             });

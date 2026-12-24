@@ -741,8 +741,341 @@ try {
     ]);
     for (const name of ["new-source", "second", "third"]) fail.set(name, 402);
     await ask(fresh, ["new-source", "second", "third"], false);
+    // Usage reporting: default-on history, real multi-hop recovery, child sessions,
+    // RPC, tool and local command form. Clear the isolated history at the end.
+    await restoreBase();
+    fail.clear();
+    async function report(query, check) {
+        let latest;
+        for (let i = 0; i < 80; i++) {
+            latest = await rpc("report", query);
+            if (check(latest)) return latest;
+            await wait(25);
+        }
+        throw new Error("Unexpected report: " + JSON.stringify(latest));
+    }
+    // No Reports UI, report RPC or report settings were used before this turn.
+    const automatic = await report({ sessionID: fresh }, (value) => value.failed === 1);
+    assert.equal(automatic.enabled, true);
+    assert.equal(automatic.scope, "session");
+    assert.equal(automatic.days, 30);
+    assert.equal(automatic.executions, 1);
+    assert.equal(automatic.steps, 3);
+    const tracked = await create("build");
+    const tracking = await rpc("reportChange", { sessionID: tracked, clear: true });
+    const beforeTracking = await rpc("report", { sessionID: tracked, scope: "session", range: "7d" });
+    assert.equal(beforeTracking.scope, "session");
+    assert.equal(beforeTracking.enabled, true);
+    assert.equal(beforeTracking.since, tracking.since);
+    assert.equal(beforeTracking.steps, 0);
+    assert.equal(beforeTracking.executions, 0);
+    assert.equal(beforeTracking.gaps, 0);
+    assert.deepEqual(beforeTracking.models, []);
+    assert.deepEqual(beforeTracking.agents, []);
+    assert.deepEqual(beforeTracking.fallbacks, []);
+    assert(beforeTracking.to > Date.now() - 2000 && beforeTracking.to <= Date.now() + 2000);
+    assert(beforeTracking.from < beforeTracking.to);
+    assert.equal(tracking.scope, "session");
+    assert.equal(tracking.enabled, true);
+    assert.equal(tracking.days, 30);
+    assert.equal(typeof tracking.since, "number");
+    assert(tracking.since > 0 && tracking.since <= Date.now());
+    assert.equal(tracking.executions, 0);
+    fail.set("first", 429);
+    fail.set("second", 503);
+    await ask(tracked, ["first", "second", "third"]);
+    fail.clear();
+    const multi = await report(
+        { sessionID: tracked, scope: "session", range: "7d" },
+        (value) => value.executions === 1 && value.recovered === 1 && value.steps === 3,
+    );
+    assert.equal(multi.enabled, true);
+    assert.equal(multi.days, 30);
+    assert.equal(multi.executions, 1);
+    assert.equal(multi.affected, 1);
+    assert.equal(multi.hops, 2);
+    assert.equal(multi.recovered, 1);
+    assert.equal(multi.failed, 0);
+    assert.equal(multi.interrupted, 0);
+    assert.equal(multi.unknown, 0);
+    assert.equal(multi.nativeRetries, 0);
+    assert.equal(multi.manual, 0);
+    assert.equal(multi.cooldown, 0);
+    assert.equal(multi.exhausted, 0);
+    assert.equal(multi.gaps, 0);
+    assert.equal(multi.steps, 3);
+    assert.equal(multi.tokenSamples, 0);
+    assert.equal(multi.costSamples, 0);
+    assert.equal(multi.tokens, null);
+    assert.equal(multi.cost, null);
+    assert(
+        Number.isFinite(multi.recoveryMs) && multi.recoveryMs >= 0 && multi.recoveryMs < 10000,
+        String(multi.recoveryMs),
+    );
+    assert.deepEqual(
+        multi.models.map(({ model, selected, steps }) => ({ model, selected, steps })),
+        [
+            { model: "fixture-a/first", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/second#fast", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-a/first", steps: 1 },
+        ],
+    );
+    assert.deepEqual(
+        multi.agents.map(({ agent, child, steps }) => ({ agent, child, steps })),
+        [{ agent: "build", child: false, steps: 3 }],
+    );
+    assert.deepEqual(multi.fallbacks, [
+        { agent: "build", from: "fixture-a/first", to: "fixture-b/second#fast", reason: "HTTP 429", count: 1 },
+        { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "HTTP 503", count: 1 },
+    ]);
+    // Like /fallback show, report needs no answer and sends no totals to the model.
+    const inbox = (await api(`session/${tracked}/inbox`)).data.length;
+    const messages = (await api(`session/${tracked}/message`)).data.length;
+    await api(`session/${tracked}/command`, { name: "fallback", text: "report 7d" });
+    const noticesAfter = (await api(`session/${tracked}/inbox`)).data;
+    assert.equal(noticesAfter.length, inbox + 1);
+    const summary = noticesAfter.at(-1);
+    assert.equal(summary.type, "synthetic");
+    assert.equal(summary.payload.text, "Fallback report displayed. No action required.");
+    const reportDescription = summary.payload.description;
+    for (const line of [
+        "Fallback report · session",
+        "Steps: 3",
+        "Executions: 1",
+        "Affected executions: 1",
+        "Fallback hops: 2",
+        "Recovered: 1",
+        "Tracking: enabled",
+    ]) {
+        assert(reportDescription.includes(line), `Missing "${line}" in report:\n${reportDescription}`);
+    }
+    assert.doesNotMatch(reportDescription, /fixture-[ab]\//);
+    assert.deepEqual((await api(`session/${tracked}/form`)).data, []);
+    assert.equal((await api(`session/${tracked}/message`)).data.length, messages);
+    // A child subagent session is attributed separately and feeds project totals.
+    fail.set("manual", 429);
+    const reportChild = await create("helper", undefined, tracked);
+    await ask(reportChild, ["manual", "third"]);
+    fail.clear();
+    const childReport = await report(
+        { sessionID: reportChild, scope: "session", range: "7d" },
+        (value) => value.executions === 1 && value.recovered === 1 && value.steps === 2,
+    );
+    assert.equal(childReport.affected, 1);
+    assert.equal(childReport.hops, 1);
+    assert.equal(childReport.recovered, 1);
+    assert.equal(childReport.failed, 0);
+    assert.equal(childReport.exhausted, 0);
+    assert.equal(childReport.manual, 0);
+    assert.equal(childReport.tokens, null);
+    assert.equal(childReport.cost, null);
+    assert.equal(childReport.tokenSamples, 0);
+    assert.equal(childReport.costSamples, 0);
+    assert.deepEqual(
+        childReport.agents.map(({ agent, child, steps }) => ({ agent, child, steps })),
+        [{ agent: "helper", child: true, steps: 2 }],
+    );
+    assert.deepEqual(childReport.fallbacks, [
+        { agent: "helper", from: "fixture-a/manual#fast", to: "fixture-b/third", reason: "HTTP 429", count: 1 },
+    ]);
+    // Finishing the child wakes its parent with a background result. Account
+    // for that real execution before taking project or cooldown totals.
+    const woken = await report(
+        { sessionID: tracked, scope: "session", range: "7d" },
+        (value) => value.executions === 2 && value.steps === 4,
+    );
+    assert.equal(woken.affected, 1);
+    assert.equal(woken.hops, 2);
+    assert.equal(woken.recovered, 1);
+    assert.equal(woken.failed, 0);
+    assert.equal(woken.unknown, 0);
+    assert.equal(woken.cooldown, 0);
+    assert.equal(woken.manual, 0);
+    assert.equal(woken.tokenSamples, 0);
+    assert.equal(woken.costSamples, 0);
+    assert.deepEqual(
+        woken.models.map(({ model, selected, steps }) => ({ model, selected, steps })),
+        [
+            { model: "fixture-a/first", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/second#fast", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-b/third", steps: 1 },
+        ],
+    );
+    const project = await report(
+        { sessionID: tracked, scope: "project", range: "7d" },
+        (value) => value.executions === 3 && value.recovered === 2 && value.steps === 6,
+    );
+    assert.equal(project.scope, "project");
+    assert.equal(project.enabled, true);
+    assert.equal(project.executions, 3);
+    assert.equal(project.affected, 2);
+    assert.equal(project.hops, 3);
+    assert.equal(project.recovered, 2);
+    assert.equal(project.failed, 0);
+    assert.equal(project.steps, 6);
+    assert.equal(project.tokens, null);
+    assert.equal(project.cost, null);
+    assert.equal(project.tokenSamples, 0);
+    assert.equal(project.costSamples, 0);
+    assert.deepEqual(
+        project.agents.map(({ agent, child, steps, tokenSamples, costSamples }) => ({
+            agent,
+            child,
+            steps,
+            tokenSamples,
+            costSamples,
+        })),
+        [
+            { agent: "build", child: false, steps: 4, tokenSamples: 0, costSamples: 0 },
+            { agent: "helper", child: true, steps: 2, tokenSamples: 0, costSamples: 0 },
+        ],
+    );
+    assert.deepEqual(
+        project.models.map(({ model, selected, steps }) => ({ model, selected, steps })),
+        [
+            { model: "fixture-a/first", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/second#fast", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-a/manual#fast", selected: "fixture-a/manual#fast", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-a/manual#fast", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-b/third", steps: 1 },
+        ],
+    );
+    assert.deepEqual(project.fallbacks, [
+        { agent: "build", from: "fixture-a/first", to: "fixture-b/second#fast", reason: "HTTP 429", count: 1 },
+        { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "HTTP 503", count: 1 },
+        { agent: "helper", from: "fixture-a/manual#fast", to: "fixture-b/third", reason: "HTTP 429", count: 1 },
+    ]);
+    // The report tool returns aggregate totals only, scoped to the calling session.
+    const toolReport = await runTool("fallback_report", { range: "7d" });
+    assert.equal(toolReport.scope, "session");
+    assert.equal(toolReport.enabled, true);
+    assert.equal(toolReport.enabledByDefault, true);
+    assert.equal(toolReport.executions, 1);
+    assert(toolReport.steps >= 1 && toolReport.steps <= 2, String(toolReport.steps));
+    for (const key of [
+        "from",
+        "to",
+        "tokens",
+        "cost",
+        "tokenSamples",
+        "costSamples",
+        "affected",
+        "hops",
+        "recovered",
+        "failed",
+        "interrupted",
+        "unknown",
+        "recoveryMs",
+        "nativeRetries",
+        "manual",
+        "cooldown",
+        "exhausted",
+    ]) {
+        assert(Object.hasOwn(toolReport, key), `Missing tool total: ${key}`);
+    }
+    for (const key of ["models", "agents", "fallbacks", "days", "since", "gaps"]) {
+        assert(!(key in toolReport), `Unexpected tool detail: ${key}`);
+    }
+    assert.equal(toolReport.tokens, null);
+    assert.equal(toolReport.cost, null);
+    assert.equal(toolReport.tokenSamples, 0);
+    assert.equal(toolReport.costSamples, 0);
+    const mobileReport = await report(
+        { sessionID: mobile, scope: "session", range: "7d" },
+        (value) => value.executions === 1 && value.steps === 2,
+    );
+    assert.equal(mobileReport.affected, 0);
+    assert.equal(mobileReport.recovered, 0);
+    // Cooldown expiry restores the preferred model before the next execution.
+    await wait(2100);
+    await ask(tracked, ["first"]);
+    const recovered = await report(
+        { sessionID: tracked, scope: "session", range: "7d" },
+        (value) => value.cooldown === 1 && value.executions === 3 && value.steps === 5,
+    );
+    assert.equal(recovered.affected, 1);
+    assert.equal(recovered.hops, 2);
+    assert.equal(recovered.recovered, 1);
+    assert.equal(recovered.failed, 0);
+    assert.equal(recovered.unknown, 0);
+    assert.equal(recovered.cooldown, 1);
+    assert.equal(recovered.manual, 0);
+    assert.equal(recovered.exhausted, 0);
+    assert.equal(recovered.recoveryMs, multi.recoveryMs);
+    assert.equal(recovered.tokens, null);
+    assert.equal(recovered.cost, null);
+    assert.equal(recovered.tokenSamples, 0);
+    assert.equal(recovered.costSamples, 0);
+    assert.deepEqual(
+        recovered.models.map(({ model, selected, steps }) => ({ model, selected, steps })),
+        [
+            { model: "fixture-a/first", selected: "fixture-a/first", steps: 2 },
+            { model: "fixture-b/second#fast", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-a/first", steps: 1 },
+            { model: "fixture-b/third", selected: "fixture-b/third", steps: 1 },
+        ],
+    );
+    // Exhausting every backup records failed hops, then a direct model change is manual.
+    const exhaustedID = await create("build");
+    for (const name of ["first", "second", "third"]) fail.set(name, 402);
+    await ask(exhaustedID, ["first", "second", "third"], false);
+    fail.clear();
+    const exhaustedReport = await report(
+        { sessionID: exhaustedID, scope: "session", range: "7d" },
+        (value) => value.failed === 1 && value.exhausted === 1 && value.steps === 3,
+    );
+    assert.equal(exhaustedReport.executions, 1);
+    assert.equal(exhaustedReport.affected, 1);
+    assert.equal(exhaustedReport.hops, 2);
+    assert.equal(exhaustedReport.recovered, 0);
+    assert.equal(exhaustedReport.failed, 1);
+    assert.equal(exhaustedReport.interrupted, 0);
+    assert.equal(exhaustedReport.unknown, 0);
+    assert.equal(exhaustedReport.exhausted, 1);
+    assert.equal(exhaustedReport.recoveryMs, null);
+    assert.equal(exhaustedReport.tokens, null);
+    assert.equal(exhaustedReport.cost, null);
+    assert.equal(exhaustedReport.tokenSamples, 0);
+    assert.equal(exhaustedReport.costSamples, 0);
+    assert.deepEqual(exhaustedReport.fallbacks, [
+        { agent: "build", from: "fixture-a/first", to: "fixture-b/second#fast", reason: "HTTP 402", count: 1 },
+        { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "HTTP 402", count: 1 },
+        { agent: "build", from: "fixture-b/third", to: null, reason: "HTTP 402", count: 1 },
+    ]);
+    await api(`session/${exhaustedID}/model`, { model: { providerID: "fixture-a", id: "manual" } });
+    const manual = await report(
+        { sessionID: exhaustedID, scope: "session", range: "7d" },
+        (value) => value.manual === 1,
+    );
+    assert.equal(manual.steps, 3);
+    assert.equal(manual.executions, 1);
+    // Always disable and clear the isolated report history at the end.
+    await rpc("reportChange", { sessionID: tracked, enabled: false, days: 12 });
+    const cleared = await rpc("reportChange", { sessionID: tracked, clear: true });
+    assert.equal(cleared.enabled, false);
+    assert.equal(cleared.since, null);
+    assert.equal(cleared.gaps, 0);
+    assert.equal(cleared.steps, 0);
+    assert.equal(cleared.executions, 0);
+    assert.equal(cleared.affected, 0);
+    assert.deepEqual(cleared.fallbacks, []);
+    child.kill();
+    await once(child, "exit");
+    await start();
+    await ask(await create("build"), ["first"]);
+    const empty = await rpc("report", { sessionID: tracked, scope: "project", range: "7d" });
+    assert.equal(empty.days, 12);
+    assert.equal(empty.enabled, false);
+    assert.equal(empty.steps, 0);
+    assert.equal(empty.executions, 0);
+    assert.deepEqual(empty.agents, []);
     console.log(
-        "Fallback: native tools, approval, cancellation, stale edits, forms, routing, recovery, compaction and patterns passed.",
+        "Reports: collected before first read; opt-out and 12-day retention survived clear and isolated reload.",
+    );
+    console.log(
+        "Fallback: native tools, approval, cancellation, stale edits, forms, routing, recovery, compaction, patterns and reports passed.",
     );
 } catch (error) {
     if (log) console.error(log.replaceAll(password, "[redacted]"));

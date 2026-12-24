@@ -19,6 +19,7 @@ import {
     type Guide,
 } from "./setup";
 import { base, ruleDetails, targets, updateChain } from "./gui-rules";
+import { registerReports } from "./gui-reports";
 
 export default plugin.defineWindow((ctx) => {
     const { Server, Sessions, current, rpc, show, reset } = connect(ctx, open);
@@ -584,4 +585,5 @@ export default plugin.defineWindow((ctx) => {
     ctx.AddCommand({ id: "reset", title: "Fallback: Reset preferred model", run: reset });
     ctx.AddCommand({ id: "edit", title: "Fallback: Edit chains", run: open });
     ctx.AddCommand({ id: "init", title: "Fallback: Set up a chain", run: init });
+    registerReports(ctx, { rpc, current, Server, Sessions });
 });

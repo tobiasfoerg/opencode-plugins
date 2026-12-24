@@ -68,7 +68,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.diff.outputs.head
         with:
-          version: 12.5.1
+          version: 12.10.1
       - name: Install OpenCode
         if: steps.diff.outputs.head
         run: pnpm add --allow-build=@opencode/cli --save-exact @opencode/cli@2.6.4
