@@ -18,7 +18,7 @@ from GitHub, run the command below. The `::path:` part selects
 Fallback inside this repository.
 
 ```sh
-opencode plugin add 'github:tobiasfoerg/opencode-plugins#fallback-v0.2.0::path:plugins/fallback'
+opencode plugin add 'github:tobiasfoerg/opencode-plugins#fallback-v0.3.0::path:plugins/fallback'
 ```
 
 Choose another tag from [Releases](https://github.com/tobiasfoerg/opencode-plugins/releases)
@@ -31,7 +31,7 @@ Keep existing plugins and configure Fallback only once.
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["github:tobiasfoerg/opencode-plugins#fallback-v0.2.0::path:plugins/fallback"],
+  "plugins": ["github:tobiasfoerg/opencode-plugins#fallback-v0.3.0::path:plugins/fallback"],
 }
 ```
 
@@ -50,17 +50,17 @@ release tag. Remove the entry to uninstall. For a global CLI installation,
 you can also run the following with the exact source you installed:
 
 ```sh
-opencode plugin remove 'github:tobiasfoerg/opencode-plugins#fallback-v0.2.0::path:plugins/fallback'
+opencode plugin remove 'github:tobiasfoerg/opencode-plugins#fallback-v0.3.0::path:plugins/fallback'
 ```
 
 ### Install from an archive or local checkout
 
-Download `fallback-v0.2.0.tar.gz` and its `.sha256` file from the same
+Download `fallback-v0.3.0.tar.gz` and its `.sha256` file from the same
 release. Adjust both filenames for other versions.
 
 ```sh
-shasum -a 256 -c fallback-v0.2.0.tar.gz.sha256
-tar -xzf fallback-v0.2.0.tar.gz
+shasum -a 256 -c fallback-v0.3.0.tar.gz.sha256
+tar -xzf fallback-v0.3.0.tar.gz
 ```
 
 Use the absolute path to the extracted `fallback` directory as the `plugins`
