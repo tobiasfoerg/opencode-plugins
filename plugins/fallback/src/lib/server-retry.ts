@@ -1,5 +1,15 @@
 import type { SessionRetry } from "@opencode/plugin/promise/session";
-import { chainFor, cleanAttempted, failureReason, fallback, format, parseRef, temporary } from "./chains.ts";
+import { unsafeRetry } from "./billing.ts";
+import {
+    billingExhaustion,
+    chainFor,
+    cleanAttempted,
+    failureReason,
+    fallback,
+    format,
+    parseRef,
+    temporary,
+} from "./chains.ts";
 import type { Config, ModelEntry, ModelRef, SwitchNotice } from "./types.ts";
 import { routeAttempted, type Route, type Selection, type Session, type Stored } from "./server-routes.ts";
 import type { FailureNoticeInput } from "./notify.ts";
@@ -39,9 +49,11 @@ export function serverRetry(deps: Dependencies) {
         // source, even if a provider rule chose a different first model.
         const source = route?.source ?? route?.preferred ?? currentRef;
         const chain = chainFor(current, agent, provider, source);
+        const exhausted = billingExhaustion(event.error);
         if (!chain.length) {
             // A native retry would reuse our pinned backup after its rule
-            // disappeared. Leave native retries on the user's model alone.
+            // disappeared. Leave native retries on the user's model alone,
+            // except when the account itself cannot pay for another attempt.
             if (route && route.target === currentRef && route.target !== route.preferred) {
                 if (event.decision.retry) event.decision = { retry: false };
                 await deps.exhausted({
@@ -49,6 +61,16 @@ export function serverRetry(deps: Dependencies) {
                     agent,
                     model: currentRef,
                     reason: "Fallback rule is no longer available for this automatic backup.",
+                    kind: "no-chain",
+                    attempted: routeAttempted(route),
+                });
+            } else if (exhausted) {
+                event.decision = { retry: false };
+                await deps.exhausted({
+                    sessionID,
+                    agent,
+                    model: currentRef,
+                    reason: failureReason(event.error),
                     kind: "no-chain",
                     attempted: routeAttempted(route),
                 });
@@ -60,7 +82,11 @@ export function serverRetry(deps: Dependencies) {
             chain,
             choices,
             model,
-            { failed: route?.failed ?? {}, attempted: routeAttempted(route) },
+            {
+                failed: route?.failed ?? {},
+                attempted: routeAttempted(route),
+                billing: route?.billing,
+            },
             at,
             current.cooldownSeconds,
             event.error,
@@ -77,6 +103,7 @@ export function serverRetry(deps: Dependencies) {
             preferred: route?.manual || manual ? route?.preferred || currentRef : format(parseRef(chain[0])),
             manual: route?.manual ?? Boolean(manual),
             attempted,
+            ...(choice.billing ? { billing: choice.billing } : {}),
         };
         // A failed switch or interrupted write must also veto a native retry.
         event.decision = { retry: false };
@@ -102,8 +129,21 @@ export function serverRetry(deps: Dependencies) {
             event.decision = { retry: false };
             return;
         }
-        if (primary.get(event.model) !== event.sessionID || !temporary(event.error)) return;
-        if (await deps.inactive(event.sessionID)) return;
+        // Ambiguous refusals and unsafe signals veto native retries even when
+        // the host asked for one. They must not switch, skip or cool down.
+        if (unsafeRetry(event.error)) {
+            event.decision = { retry: false };
+            return;
+        }
+        if (primary.get(event.model) !== event.sessionID) return;
+        const exhausted = billingExhaustion(event.error);
+        if (!temporary(event.error) && !exhausted) return;
+        // A catalog, config or session lookup may fail. Only a confirmed
+        // switch can authorize a retry after a hard billing failure.
+        if (exhausted) event.decision = { retry: false };
+        // Even with no saved rules, billing exhaustion must veto a blind native
+        // retry of the same unpaid model. Only ordinary temp failures idle out.
+        if (!exhausted && (await deps.inactive(event.sessionID))) return;
         // Catalog lookups can overlap saves. Order only the final decision
         // and selection against writes, and release before notifying clients.
         const choices = await inventory();

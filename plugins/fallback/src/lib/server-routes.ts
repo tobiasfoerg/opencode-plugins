@@ -1,5 +1,5 @@
 import type { Cooldowns, LastFailure, ModelRef } from "./types.ts";
-import { cleanAttempted, format, object, parseRef } from "./chains.ts";
+import { cleanAttempted, cleanBilling, format, object, parseRef, type BillingExhaustion } from "./chains.ts";
 
 export type Route = {
     agent: string;
@@ -11,6 +11,7 @@ export type Route = {
     failed: Cooldowns;
     lastFailure?: LastFailure;
     attempted?: string[];
+    billing?: BillingExhaustion;
 };
 export type Stored = { target: string; routes: Route[] };
 export type Selection = { stored?: Stored; route?: Route; manual?: ModelRef };
@@ -53,7 +54,9 @@ function isRoute(value: unknown): value is Route {
 }
 
 function normalizeRoute(route: Route): Route {
-    let next = route;
+    const { billing: rawBilling, ...base } = route;
+    const billing = cleanBilling(rawBilling);
+    let next: Route = billing ? { ...base, billing } : base;
     // Old versions persisted the HTTP status even when the provider sent a
     // usage-limit event in a 200 response.
     if (next.lastFailure?.reason === "HTTP 200") {

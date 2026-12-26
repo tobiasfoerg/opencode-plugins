@@ -69,6 +69,7 @@ test("approval is scoped to the calling session and form; stops and disposal dis
             },
         },
         {
+            async explain() {},
             async report() {},
             async settings(): Promise<Settings> {
                 throw new Error("Not implemented");

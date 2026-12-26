@@ -1,3 +1,4 @@
+import { billingReason, classifyBilling, unsafeRetry } from "./billing.ts";
 import type { Config, Cooldowns, ModelEntry, ModelRef, Rules } from "./types.ts";
 import { isDisabled } from "./rules.ts";
 import { specificPattern, validPattern } from "./patterns.ts";
@@ -111,16 +112,32 @@ function supports(model: ModelEntry, ref: ModelRef) {
     );
 }
 
-export function available(models: ModelEntry[], ref: ModelRef, index?: ReadonlyMap<string, ModelEntry>) {
+export type Availability = "available" | "missing" | "variant";
+
+export function availability(
+    models: ModelEntry[],
+    ref: ModelRef,
+    index?: ReadonlyMap<string, ModelEntry>,
+): Availability {
+    let seen = false;
     if (index) {
         const model = index.get(`${ref.providerID}/${ref.id}`);
-        if (!model) return false;
-        if (supports(model, ref)) return true;
+        if (!model) return "missing";
+        seen = true;
+        if (supports(model, ref)) return "available";
         // Duplicate catalog entries still share availability; only the
         // indexed first match is not enough when it lacks the variant.
     }
-    for (const model of models) if (supports(model, ref)) return true;
-    return false;
+    for (const model of models) {
+        if (model.providerID !== ref.providerID || model.id !== ref.id) continue;
+        seen = true;
+        if (supports(model, ref)) return "available";
+    }
+    return seen ? "variant" : "missing";
+}
+
+export function available(models: ModelEntry[], ref: ModelRef, index?: ReadonlyMap<string, ModelEntry>) {
+    return availability(models, ref, index) === "available";
 }
 
 const refBase = (ref: string) => ref.split("#", 1)[0];
@@ -193,7 +210,17 @@ export function chainFor(config: Config, agent?: string, provider?: string, sour
     return rule && !rule.disabled ? rule.chain : [];
 }
 
-type Failure = { status?: number; type?: string; message?: string; retryAfterMs?: number; response?: { body: string } };
+type Failure = {
+    status?: number;
+    type?: string;
+    code?: string;
+    message?: string;
+    retryAfterMs?: number;
+    response?: { body: string };
+};
+
+const SAFE_FAILURE =
+    /provider\.auth|authenticat|unauthori[sz]ed|invalid[-_ ]?(?:api[-_ ]?)?key|sign[-_ ]?in|content[-_ ]?filter|safety|context[-_ ]?(?:length|overflow)|abort|cancel/i;
 
 const LIMIT_TYPES = new Set([
     "provider.quota",
@@ -208,13 +235,11 @@ const LIMIT_TYPES = new Set([
 ]);
 
 export function temporary(error: Failure) {
+    if (unsafeRetry(error)) return false;
+    if (billingExhaustion(error)) return false;
     const { status = 0, type = "", message = "" } = error;
     const text = `${type} ${message}`;
-    if (
-        /provider\.auth|authenticat|unauthori[sz]ed|invalid[-_ ]?(?:api[-_ ]?)?key|sign[-_ ]?in|content[-_ ]?filter|safety|context[-_ ]?(?:length|overflow)|abort|cancel/i.test(
-            text,
-        )
-    ) {
+    if (SAFE_FAILURE.test(text)) {
         return false;
     }
     if (LIMIT_TYPES.has(type)) return true;
@@ -228,6 +253,46 @@ export function temporary(error: Failure) {
 }
 
 export const MAX_ATTEMPTED = 32;
+
+export type BillingExhaustion = { providers: string[]; models: string[] };
+
+// Structured, offline-safe classification: account/credit exhaustion is not a
+// timed cooldown. Message and raw provider bodies are never persisted or shown.
+export function billingExhaustion(error: Failure): boolean {
+    return classifyBilling(error) !== undefined;
+}
+
+export function cleanBilling(value: unknown): BillingExhaustion | undefined {
+    if (!object(value)) return undefined;
+    const providers = Array.isArray(value.providers)
+        ? [
+              ...new Set(
+                  value.providers.filter(
+                      (item): item is string => typeof item === "string" && item.length > 0 && item.length <= 160,
+                  ),
+              ),
+          ].sort()
+        : [];
+    const models = Array.isArray(value.models)
+        ? [
+              ...new Set(
+                  value.models.flatMap((item) => {
+                      if (typeof item !== "string" || item.length > 512) return [];
+                      try {
+                          return [key(parseRef(item))];
+                      } catch {
+                          return [];
+                      }
+                  }),
+              ),
+          ].sort()
+        : [];
+    return providers.length || models.length ? { providers, models } : undefined;
+}
+
+export function billingSkipped(ref: ModelRef, billing?: BillingExhaustion) {
+    return Boolean(billing && (billing.providers.includes(ref.providerID) || billing.models.includes(key(ref))));
+}
 
 export function cleanAttempted(values: readonly unknown[] | undefined): string[] {
     const result: string[] = [];
@@ -250,6 +315,10 @@ export function cleanAttempted(values: readonly unknown[] | undefined): string[]
 export function failureReason(error: Failure) {
     const type = error.type || "";
     const message = error.message || "";
+    // Positive hard billing/account classification uses a fixed, sanitized
+    // reason; ambiguous and unsafe failures are vetoed before routing.
+    const billing = classifyBilling(error);
+    if (billing) return billingReason(billing);
     if (type === "provider.budget-limit") return "Workspace usage limit";
     if (type === "provider.model-budget-limit") return "Model usage limit";
     if (type === "provider.chatgpt-limit") return "ChatGPT usage limit reached";
@@ -300,40 +369,113 @@ export function fallback(
     chain: string[],
     models: ModelEntry[],
     current: ModelRef,
-    previous: { failed: Cooldowns; attempted?: string[] } | undefined,
+    previous: { failed: Cooldowns; attempted?: string[]; billing?: BillingExhaustion } | undefined,
     now: number,
     seconds: number,
     error: Failure = {},
 ) {
+    const prior = cleanBilling(previous?.billing);
+    if (unsafeRetry(error)) {
+        // Ambiguous refusals and unsafe signals never switch, skip or cool down.
+        return {
+            target: undefined,
+            failed: previous?.failed ?? {},
+            attempted: cleanAttempted(previous?.attempted),
+            workspace: false,
+            ...(prior ? { billing: prior } : {}),
+        };
+    }
     // Keep attempts even if a short cooldown expires mid-turn. Prune on the next prompt.
-    const { workspace, delay } = limits(error, now);
+    const limited = limits(error, now);
+    const delay = limited.delay;
+    const exhausted = billingExhaustion(error);
+    const workspace = limited.workspace && !exhausted;
     const until = now + Math.max(seconds * 1000, Math.min(delay, 86400000));
-    const failed = { ...previous?.failed, [key(current)]: until };
+    const failed = { ...previous?.failed };
+    const billingProviders = new Set(prior?.providers);
+    const billingModels = new Set(prior?.models);
+    if (exhausted) {
+        // Account/provider billing exhaustion is not a cooldown. Keep existing
+        // transient cooldowns untouched and skip the provider immediately.
+        billingProviders.add(current.providerID);
+        billingModels.add(key(current));
+    } else {
+        failed[key(current)] = until;
+        const entries = chain.map(parseRef);
+        if (workspace) {
+            for (const ref of entries) {
+                if (ref.providerID === current.providerID) failed[key(ref)] = Math.max(failed[key(ref)] || 0, until);
+            }
+        }
+    }
+    const billing =
+        billingProviders.size || billingModels.size
+            ? { providers: [...billingProviders].sort(), models: [...billingModels].sort() }
+            : undefined;
     const attempted = cleanAttempted(previous?.attempted);
     const currentKey = key(current);
     if (!attempted.includes(currentKey)) attempted.push(currentKey);
     const attemptedSet = new Set(attempted);
     const entries = chain.map(parseRef);
-    if (workspace) {
-        for (const ref of entries) {
-            if (ref.providerID === current.providerID) failed[key(ref)] = Math.max(failed[key(ref)] || 0, until);
-        }
-    }
-    const target = entries.find((ref) => !failed[key(ref)] && !attemptedSet.has(key(ref)) && available(models, ref));
+    const target = entries.find(
+        (ref) =>
+            !failed[key(ref)] && !attemptedSet.has(key(ref)) && !billingSkipped(ref, billing) && available(models, ref),
+    );
     return {
         target: target && format(target),
         failed,
         attempted: attempted.length > MAX_ATTEMPTED ? attempted.slice(-MAX_ATTEMPTED) : attempted,
         workspace,
+        ...(billing ? { billing } : {}),
     };
 }
 
 export function recover(
     chain: string[],
     models: ModelEntry[],
-    route: { preferred: string; failed: Cooldowns },
+    route: { preferred: string; failed: Cooldowns; billing?: BillingExhaustion },
     now: number,
 ) {
+    const billing = cleanBilling(route.billing);
     const ordered = [route.preferred, ...chain];
-    return ordered.map(parseRef).find((ref) => !(route.failed[key(ref)] > now) && available(models, ref));
+    return ordered
+        .map(parseRef)
+        .find((ref) => !(route.failed[key(ref)] > now) && !billingSkipped(ref, billing) && available(models, ref));
+}
+
+// Prompt admission and its read-only explanation must use identical exclusions.
+export function recoveryPlan(
+    chain: string[],
+    models: ModelEntry[],
+    preferred: string,
+    route: { failed: Cooldowns; billing?: BillingExhaustion } | undefined,
+    now: number,
+) {
+    const allowedRefs = [preferred, ...chain].map(parseRef);
+    const allowed = new Set(allowedRefs.map(key));
+    const providers = new Set(allowedRefs.map((entry) => entry.providerID));
+    const failed = !chain.length
+        ? {}
+        : Object.fromEntries(
+              Object.entries(route?.failed || {}).filter(([ref, until]) => until > now && allowed.has(ref)),
+          );
+    const billing =
+        route?.billing &&
+        cleanBilling({
+            providers: route.billing.providers.filter((id) => providers.has(id)),
+            models: route.billing.models.filter((ref) => allowed.has(ref)),
+        });
+    const next = recover(chain, models, { preferred, failed, billing }, now);
+    return { allowedRefs, failed, billing, next };
+}
+
+export function noModelReason(input: { cooling: boolean; billing: boolean }) {
+    if (input.cooling) {
+        return input.billing
+            ? "All eligible models are cooling down or blocked by a billing or account issue. Check provider access or wait for recovery, then run /fallback reset."
+            : "All eligible models are cooling down. Wait for recovery or run /fallback reset.";
+    }
+    if (input.billing)
+        return "All eligible models are blocked by a billing or account issue. Check provider access, then run /fallback reset.";
+    return "No configured model is available. Use /fallback edit or select a model.";
 }

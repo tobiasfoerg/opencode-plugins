@@ -16,6 +16,7 @@ const calls = [];
 const variants = [];
 const tools = new Set();
 const fail = new Map();
+let failOnce;
 let prompt;
 let requestTool;
 let toolResult;
@@ -44,7 +45,7 @@ const stub = createServer(async (req, res) => {
     const model = body.model;
     if (failSummary && model === "first" && JSON.stringify(body.messages).includes(prompt)) {
         failSummary = false;
-        res.writeHead(402, { "content-type": "application/json" });
+        res.writeHead(429, { "content-type": "application/json" });
         return res.end(JSON.stringify({ error: { message: "Summary failed", type: "fixture" } }));
     }
     let toolCall;
@@ -55,11 +56,19 @@ const stub = createServer(async (req, res) => {
         for (const tool of body.tools) tools.add(tool.function?.name);
         const code = fail.get(model);
         if (code) {
+            if (model === failOnce) {
+                fail.delete(model);
+                failOnce = undefined;
+            }
             res.writeHead(code, {
                 "content-type": "application/json",
                 ...(retryAfter && { "retry-after": retryAfter }),
             });
-            return res.end(JSON.stringify(budget || { error: { message: "Fixture provider error", type: "fixture" } }));
+            return res.end(
+                JSON.stringify(
+                    (model !== "second" && budget) || { error: { message: "Fixture provider error", type: "fixture" } },
+                ),
+            );
         }
         if (requestTool) {
             toolCall = {
@@ -241,6 +250,7 @@ try {
     }
     const rpc = async (method, input = {}) => (await api(`rpc/fallback/${method}`, { input })).output;
     const plugins = await start();
+    console.log("Fallback fixture: OpenCode", (await api("info")).version);
     const plugin = plugins.data.find((item) => item.id === "fallback");
     assert.equal(plugin?.state.status, "active", JSON.stringify(plugins).slice(-600));
     assert.equal(plugins.data.find((p) => p.id === "pause-backup")?.state.status, "active");
@@ -312,7 +322,9 @@ try {
                 ...(id ? { model: { providerID: "fixture-a", id } } : {}),
             })
         ).data.id;
-    assert.equal((await api("command")).data.filter((entry) => entry.name === "fallback").length, 1);
+    const fallbackCommands = (await api("command")).data.filter((entry) => entry.name === "fallback");
+    assert.equal(fallbackCommands.length, 1);
+    assert.match(fallbackCommands[0].description ?? "", /explain/);
     const mobile = await create("plan");
     const command = (text) => api(`session/${mobile}/command`, { name: "fallback", text });
     const forms = `session/${mobile}/form`;
@@ -363,7 +375,8 @@ try {
     await reply("done", /disabled/);
     await reply(null, /Save/);
     assert.equal((await rpc("read")).config.disabled, undefined);
-    const reportSession = `session/${await create("plan")}`;
+    const reportId = await create("plan");
+    const reportSession = `session/${reportId}`;
     await api(`${reportSession}/command`, { name: "fallback", text: "show" });
     assert.deepEqual((await api(`${reportSession}/form`)).data, []);
     const [notice] = (await api(`${reportSession}/inbox`)).data;
@@ -373,6 +386,30 @@ try {
     assert.match(notice.payload.description, /Provider defaults\nfixture-a: fixture-a\/normal/);
     assert.match(notice.payload.description, /Minimum cooldown: 2s/);
     assert.doesNotMatch(notice.payload.text, /fixture-/);
+    // The host can refresh its unrelated public catalog between reads.
+    const fixtureSettings = async () => {
+        const { models, ...settings } = await rpc("read");
+        return { ...settings, models: models.filter((model) => model.providerID.startsWith("fixture-")) };
+    };
+    const beforeExplainConfig = await fixtureSettings();
+    const beforeExplainStatus = await rpc("status", { sessionID: reportId });
+    await api(`${reportSession}/command`, { name: "fallback", text: "explain" });
+    assert.deepEqual((await api(`${reportSession}/form`)).data, []);
+    const explainNotice = (await api(`${reportSession}/inbox`)).data.find(
+        (item) => item.type === "synthetic" && item.payload.description?.startsWith("Fallback · Routing explanation"),
+    );
+    assert(explainNotice, "Expected a routing explanation notice");
+    assert.equal(explainNotice.payload.text, "Fallback routing explanation displayed. No action required.");
+    assert.match(explainNotice.payload.description, /Rule: agent:plan\nRule source: saved server override/);
+    assert.match(
+        explainNotice.payload.description,
+        /Chain \(in order\):\n- fixture-a\/normal — eligible on a new prompt; excluded from retries\n- fixture-b\/third — eligible/,
+    );
+    assert.match(explainNotice.payload.description, /Next prompt: fixture-a\/normal \(current selection is eligible\)/);
+    assert.doesNotMatch(explainNotice.payload.description, /raw-fixture|Insufficient credits/);
+    assert.deepEqual(await fixtureSettings(), beforeExplainConfig);
+    assert.deepEqual(await rpc("status", { sessionID: reportId }), beforeExplainStatus);
+    assert.deepEqual((await api(`${reportSession}/message`)).data, []);
     await command("reset");
     assert.match((await reply("done", /Fallback/)).description, /Restored/);
     await command("");
@@ -438,7 +475,7 @@ try {
         const before = (await api(`session/${id}/message?limit=1&order=desc`)).data[0]?.id;
         prompt = randomUUID();
         await api(`session/${id}/prompt`, { text: `Which model? ${prompt}` });
-        for (let i = 0; i < 70; i++) {
+        for (let i = 0; i < 220; i++) {
             const latest = (await api(`session/${id}/message?limit=1&order=desc`)).data[0];
             if (latest?.type === "idle" && latest.id !== before) {
                 assert.deepEqual(calls, expected);
@@ -522,7 +559,7 @@ try {
     }
     assert.equal(failSummary, false);
     assert.equal((await rpc("status", { sessionID: id })).selected, "fixture-a/first");
-    fail.set("first", 402);
+    fail.set("first", 429);
     await ask(id, ["first", "second"]);
     fail.clear();
     await api(`session/${id}/model`, { model: { providerID: "fixture-a", id: "manual" } });
@@ -542,7 +579,7 @@ try {
     assert.equal((await rpc("status", { sessionID: id })).preferred, null);
     const cross = { ...rules, providers: { ...rules.providers, "fixture-a": ["fixture-b/second", "fixture-b/third"] } };
     assert.deepEqual((await rpc("save", { revision: (await rpc("read")).revision, config: cross })).config, cross);
-    fail.set("second", 402);
+    fail.set("second", 429);
     await ask(await create("plan"), ["second", "third"]);
     requestTool = { id: "call_fallback_status", name: "fallback_status", input: {} };
     await ask(await create("build"), ["first", "first"]);
@@ -586,7 +623,7 @@ try {
     await ask(independent, ["manual"]);
     await update(rules.agents.build);
     const exhausted = await create("build");
-    for (const name of ["first", "second", "third"]) fail.set(name, 402);
+    for (const name of ["first", "second", "third"]) fail.set(name, 429);
     await ask(exhausted, ["first", "second", "third"], false);
     assert.equal(Object.keys((await rpc("status", { sessionID: exhausted })).cooldowns).length, 3);
     await update(["fixture-a/first", "fixture-a/normal", "fixture-b/second"]);
@@ -594,7 +631,7 @@ try {
     fail.set("first", 429);
     budget = {
         type: "error",
-        error: { type: "BudgetLimitError", message: "Policy budget exceeded" },
+        error: { type: "BudgetLimitError", message: "Workspace budget exceeded" },
         metadata: { coverage: "all", resetsAt: new Date(Date.now() + 120000).toISOString() },
     };
     const limited = await create("build");
@@ -617,16 +654,18 @@ try {
     assert.deepEqual(paused.chain, rules.agents.build);
     await ask(limited, ["normal"]);
     fail.set("normal", 402);
+    budget = { error: { type: "billing_account_exhausted", message: "No credits" } };
     await ask(limited, ["normal"], false);
     const providerSession = await create("plan");
     await ask(providerSession, ["normal", "third"]);
     await pause([], ["fixture-a"]);
-    await ask(providerSession, ["normal"], false);
+    await assert.rejects(ask(providerSession, [], false), /\/prompt: 500/);
     assert.equal((await rpc("status", { sessionID: providerSession })).disabled, true);
     await ask(limited, ["first"]);
+    budget = undefined;
     fail.clear();
     await pause([], []);
-    fail.set("manual", 402);
+    fail.set("manual", 429);
     const pinned = await create("build", "manual");
     await ask(pinned, ["manual", "first"]);
     fail.clear();
@@ -638,7 +677,7 @@ try {
         () => pause(["build"], []),
     ]) {
         await update(rules.agents.build);
-        fail.set("first", 402);
+        fail.set("first", 429);
         beforeBackup = edit;
         await ask(await create("build"), ["first"], false);
         assert.equal(beforeBackup, undefined, "backup was never resolved");
@@ -756,8 +795,8 @@ try {
         globConfig,
     );
     const original = await create("reviewer");
-    fail.set("normal", 402);
-    fail.set("second", 402);
+    fail.set("normal", 429);
+    fail.set("second", 429);
     await ask(original, ["normal", "second", "third"]);
     assert.equal(variants[0], "fast");
     const routed = await rpc("status", { sessionID: original });
@@ -769,7 +808,7 @@ try {
     assert.equal((await rpc("reset", { sessionID: original })).selected, "fixture-a/normal#fast");
     await ask(original, ["normal"]);
     const manualPattern = await create("plan", "manual");
-    fail.set("manual", 402);
+    fail.set("manual", 429);
     await ask(manualPattern, ["manual", "second"]);
     assert.equal((await rpc("status", { sessionID: manualPattern })).preferred, "fixture-a/manual");
     const disabledPattern = { ...globConfig, disabled: { agents: [], providers: [], patterns: ["fixture-a/*"] } };
@@ -777,7 +816,11 @@ try {
         (await rpc("save", { revision: (await rpc("read")).revision, config: disabledPattern })).config,
         disabledPattern,
     );
-    await ask(manualPattern, ["manual"], false);
+    // Disabling the pattern restores the manual pin and leaves native 429
+    // retries intact. Let the second request succeed on that same pin.
+    failOnce = "manual";
+    await ask(manualPattern, ["manual", "manual"]);
+    assert.equal((await rpc("status", { sessionID: manualPattern })).disabled, true);
     fail.clear();
     assert.deepEqual(
         (await rpc("save", { revision: (await rpc("read")).revision, config: globConfig })).config,
@@ -801,7 +844,7 @@ try {
         "fixture-b/second",
         "fixture-b/third",
     ]);
-    for (const name of ["new-source", "second", "third"]) fail.set(name, 402);
+    for (const name of ["new-source", "second", "third"]) fail.set(name, 429);
     await ask(fresh, ["new-source", "second", "third"], false);
     // Usage reporting: default-on history, real multi-hop recovery, child sessions,
     // RPC, tool and local command form. Clear the isolated history at the end.
@@ -1012,17 +1055,17 @@ try {
     // A verified parent receives one actionable exhaustion notice for its child.
     const noticeParent = await create("build");
     const noticeChild = await create("build", undefined, noticeParent);
-    for (const name of ["first", "second", "third"]) fail.set(name, 402);
+    for (const name of ["first", "second", "third"]) fail.set(name, 429);
     await ask(noticeChild, ["first", "second", "third"], false);
     const [childNotice] = await waitSynthetic(noticeChild, ({ description }) =>
         description?.startsWith("Fallback exhausted for build:"),
     );
-    assert.match(childNotice.description, /Quota exceeded/);
+    assert.match(childNotice.description, /HTTP 429/);
     const [parentAlert] = await waitSynthetic(noticeParent, ({ description }) =>
         description?.startsWith(`Child session ${noticeChild}`),
     );
     assert.match(parentAlert.description, /fallback exhausted/);
-    assert.match(parentAlert.description, /Open that session or check \/fallback status/);
+    assert.match(parentAlert.description, /Open that session and run \/fallback explain/);
     assert.doesNotMatch(JSON.stringify([childNotice, parentAlert]), /Fixture provider error|raw-fixture/);
     fail.clear();
     // The report tool returns aggregate totals only, scoped to the calling session.
@@ -1098,7 +1141,7 @@ try {
     );
     // Exhausting every backup records failed hops, then a direct model change is manual.
     const exhaustedID = await create("build");
-    for (const name of ["first", "second", "third"]) fail.set(name, 402);
+    for (const name of ["first", "second", "third"]) fail.set(name, 429);
     await ask(exhaustedID, ["first", "second", "third"], false);
     fail.clear();
     const exhaustedReport = await report(
@@ -1119,9 +1162,9 @@ try {
     assert.equal(exhaustedReport.tokenSamples, 0);
     assert.equal(exhaustedReport.costSamples, 0);
     assert.deepEqual(exhaustedReport.fallbacks, [
-        { agent: "build", from: "fixture-a/first", to: "fixture-b/second#fast", reason: "Quota exceeded", count: 1 },
-        { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "Quota exceeded", count: 1 },
-        { agent: "build", from: "fixture-b/third", to: null, reason: "Quota exceeded", count: 1 },
+        { agent: "build", from: "fixture-a/first", to: "fixture-b/second#fast", reason: "HTTP 429", count: 1 },
+        { agent: "build", from: "fixture-b/second#fast", to: "fixture-b/third", reason: "HTTP 429", count: 1 },
+        { agent: "build", from: "fixture-b/third", to: null, reason: "HTTP 429", count: 1 },
     ]);
     await api(`session/${exhaustedID}/model`, { model: { providerID: "fixture-a", id: "manual" } });
     const manual = await report(
@@ -1130,6 +1173,112 @@ try {
     );
     assert.equal(manual.steps, 3);
     assert.equal(manual.executions, 1);
+    async function explainRouting(id) {
+        const before = await rpc("status", { sessionID: id });
+        const requests = calls.slice();
+        await api(`session/${id}/command`, { name: "fallback", text: "explain" });
+        const notice = (await api(`session/${id}/inbox`)).data.find(
+            (item) =>
+                item.type === "synthetic" && item.payload.description?.startsWith("Fallback · Routing explanation"),
+        );
+        assert(notice);
+        assert.deepEqual(await rpc("status", { sessionID: id }), before);
+        assert.deepEqual(calls, requests);
+        assert.doesNotMatch(notice.payload.description, /raw-secret/);
+        return notice.payload.description;
+    }
+    /** @type {Array<[number, string, string, Record<string, unknown>?]>} */
+    const refusals = [
+        [401, "authentication_error", "Invalid credentials"],
+        [403, "insufficient_quota", "Content filter"],
+        [402, "fixture", "Payment required"],
+        [402, "insufficient_quota", "Cancelled"],
+        [429, "insufficient_quota", "Blocked by policy"],
+        [429, "permission_denied", "Access denied"],
+        [429, "fixture", "Request failed", { code: 403 }],
+        [429, "invalid_grant", "Request failed"],
+        [429, "fixture", "Request failed", { code: "invalid_access_token" }],
+        [402, "insufficient_quota", "Request failed", { choices: [{ finish_reason: "content_filter" }] }],
+        [402, "insufficient_quota", "Request failed", { status: "PERMISSION_DENIED" }],
+        [429, "fixture", "Request failed", { promptFeedback: { blockReason: "SAFETY" } }],
+        [402, "insufficient_quota", "Request failed", { metadata: { raw: '{"error":{"code":"content_filter"}}' } }],
+    ];
+    for (const [status, type, message, fields] of refusals) {
+        const refused = await create("build");
+        budget = { error: { type, message: `${message} raw-secret`, ...fields } };
+        fail.set("first", status);
+        await ask(refused, ["first"], false);
+        const result = await rpc("status", { sessionID: refused });
+        assert.deepEqual(result.cooldowns, {});
+        const explanation = await explainRouting(refused);
+        assert.match(explanation, /Next prompt: fixture-a\/first/);
+        assert.doesNotMatch(explanation, /billing\/account skip/);
+        fail.clear();
+        budget = undefined;
+        await ask(refused, ["first"]);
+    }
+    const resettable = await create("build");
+    budget = { error: { type: "insufficient_quota", message: "Quota exceeded", resets_at: 1900000000 } };
+    fail.set("first", 429);
+    retryAfter = "90";
+    await ask(resettable, ["first", "second"]);
+    const timed = await explainRouting(resettable);
+    assert.match(timed, /fixture-a\/first — skipped: timed cooldown/);
+    assert.doesNotMatch(timed, /billing\/account skip \(/);
+    retryAfter = undefined;
+    fail.clear();
+    // Billing exhaustion skips the provider without consuming a cooldown and
+    // stays on the healthy backup across prompts until an explicit reset.
+    const billingID = await create("build");
+    budget = { error: { message: "Insufficient credits raw-secret-credit", type: "insufficient_quota" } };
+    fail.set("first", 402);
+    await ask(billingID, ["first", "second"]);
+    let billingStatus = await rpc("status", { sessionID: billingID });
+    assert.equal(billingStatus.selected, "fixture-b/second#fast");
+    assert.equal(billingStatus.preferred, "fixture-a/first");
+    assert.deepEqual(billingStatus.cooldowns, {});
+    assert.equal(billingStatus.lastFailure.reason, "Insufficient credits");
+    const explanation = await explainRouting(billingID);
+    assert.match(explanation, /fixture-a\/first — skipped: billing\/account skip/);
+    assert.match(explanation, /Next prompt: fixture-b\/second#fast/);
+    assert(!JSON.stringify(billingStatus).includes("raw-secret"));
+    await ask(billingID, ["second"]);
+    billingStatus = await rpc("status", { sessionID: billingID });
+    assert.equal(billingStatus.selected, "fixture-b/second#fast");
+    const billingReset = await rpc("reset", { sessionID: billingID });
+    assert.equal(billingReset.selected, "fixture-a/first");
+    assert.deepEqual(billingReset.cooldowns, {});
+    budget = undefined;
+    fail.clear();
+    // The global suffix runs after the base rule. A provider-wide failure
+    // skips another model at that provider, including a catch-all duplicate.
+    const savedRules = (await rpc("read")).config;
+    const suffix = {
+        ...savedRules,
+        agents: { ...savedRules.agents, build: ["fixture-a/first", "fixture-a/normal"] },
+        patterns: { "*/*": ["fixture-a/normal", "fixture-b/second#fast", "fixture-b/third"] },
+    };
+    assert.deepEqual((await rpc("save", { revision: (await rpc("read")).revision, config: suffix })).config, suffix);
+    const suffixID = await create("build");
+    budget = { error: { type: "billing_account_exhausted", message: "No credits" } };
+    fail.set("first", 402);
+    fail.set("second", 429);
+    await ask(suffixID, ["first", "second", "third"]);
+    budget = undefined;
+    const routedSuffix = await rpc("status", { sessionID: suffixID });
+    assert.deepEqual(routedSuffix.chain, [
+        "fixture-a/first",
+        "fixture-a/normal",
+        "fixture-b/second#fast",
+        "fixture-b/third",
+    ]);
+    assert.deepEqual(Object.keys(routedSuffix.cooldowns), ["fixture-b/second"]);
+    await ask(suffixID, ["third"]);
+    fail.clear();
+    assert.deepEqual(
+        (await rpc("save", { revision: (await rpc("read")).revision, config: savedRules })).config,
+        savedRules,
+    );
     async function policyNotices(id, count) {
         for (let i = 0; i < 60; i++) {
             const inbox = (await api(`session/${id}/inbox`)).data;

@@ -44,8 +44,16 @@ export function unwrap<T extends object>(result: Result<T>): T {
     if ("error" in result) throw new Error(result.error);
     return result;
 }
+type RetryError = {
+    status?: number | string;
+    type?: string;
+    code?: string | number;
+    message?: string;
+    response?: { body: string };
+    [key: string]: unknown;
+};
 type Retry = Request & {
-    error: { status: number; type?: string; message?: string };
+    error: RetryError;
     decision: { retry: false } | { retry: true; delay: number };
 };
 type Hooks = {
@@ -77,6 +85,7 @@ export async function openServer(data = new Map<string, unknown>()) {
     }));
     const hooks = {} as Hooks;
     const before: {
+        agent?: () => void;
         list?: () => Promise<void>;
         reload?: () => Promise<void>;
         switchModel?: (sessionID: string) => Promise<void>;
@@ -98,6 +107,12 @@ export async function openServer(data = new Map<string, unknown>()) {
         else await publish();
     }
     let rpc!: RouteRPC;
+    type CommandEntry = {
+        name: string;
+        description?: string;
+        execute(input: { sessionID: string; prompt: { text: string } }): unknown;
+    };
+    let commands: CommandEntry[] = [];
     const close = await plugin.setup({
         options: {
             agents: structuredClone(named),
@@ -129,6 +144,7 @@ export async function openServer(data = new Map<string, unknown>()) {
         },
         agent: {
             async get({ agentID }: { agentID: string }) {
+                before.agent?.();
                 return { data: agents.get(agentID) };
             },
             async list() {
@@ -195,7 +211,17 @@ export async function openServer(data = new Map<string, unknown>()) {
                 return routeEvents.readable;
             },
         },
-        command: { async transform() {} },
+        command: {
+            async transform(fn: (editor: { add(entry: CommandEntry): void }) => void) {
+                const entries: CommandEntry[] = [];
+                fn({
+                    add(entry) {
+                        entries.push(entry);
+                    },
+                });
+                commands = entries;
+            },
+        },
         tool: { async transform() {} },
     } as unknown as Parameters<typeof plugin.setup>[0]);
     async function dispose() {
@@ -248,6 +274,20 @@ export async function openServer(data = new Map<string, unknown>()) {
         // Without an explicit native policy, distinguish abstention from a veto.
         return !decision && event.decision === initial ? null : event.decision.retry;
     }
-    return { sessions, rpc, reset, prompt, request, fail, failEvent, emit, messages, close: dispose, before, pin };
+    return {
+        sessions,
+        rpc,
+        reset,
+        prompt,
+        request,
+        fail,
+        failEvent,
+        emit,
+        messages,
+        commands,
+        close: dispose,
+        before,
+        pin,
+    };
 }
 export type Server = Awaited<ReturnType<typeof openServer>>;

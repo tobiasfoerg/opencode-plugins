@@ -5,8 +5,12 @@ import { configStore } from "../src/lib/config.ts";
 import { copyBackups, diagnostics, setDisabled, setupChain, statusLines, type Guide } from "../src/lib/setup.ts";
 import {
     available,
+    billingExhaustion,
+    billingSkipped,
     catalog,
     chainFor,
+    cleanBilling,
+    failureReason,
     fallback,
     format,
     parseRef,
@@ -148,25 +152,110 @@ test("workspace limits cool down the provider's configured entries; model limits
         tryNext({ type: "provider.model-budget-limit", response: { body: JSON.stringify(model) } }).target,
         "a/another",
     );
-    assert.equal(tryNext({ response: { body: "{BudgetLimitError" } }).failed["a/one"], 60000);
+    // Malformed budget envelopes fail closed instead of falling back.
+    const malformed = { response: { body: "{BudgetLimitError" } };
+    assert(!temporary(malformed));
+    assert.equal(tryNext(malformed).target, undefined);
+    assert.deepEqual(tryNext(malformed).failed, {});
 });
 
 test("classify retryable provider failures conservatively", () => {
-    for (const status of [402, 429, 500, 503, 529]) assert(temporary({ status }));
-    for (const message of [
-        "overloaded",
-        "quota exceeded",
-        "insufficient credits",
-        "usage_limit",
-        "too many requests",
-    ]) {
-        assert(temporary({ message }));
-    }
+    for (const status of [429, 500, 503, 529]) assert(temporary({ status }));
+    for (const message of ["overloaded", "usage_limit", "too many requests"]) assert(temporary({ message }));
     for (const status of [400, 401, 403, 404, 422]) assert(!temporary({ status, message: "quota" }));
-    for (const message of ["authentication failed", "content_filter", "context length", "request cancelled"]) {
+    for (const message of [
+        "authentication failed",
+        "content_filter",
+        "context length",
+        "request cancelled",
+        "quota exceeded",
+    ]) {
         assert(!temporary({ status: 503, message }));
     }
     assert(!temporary({ message: "bad request" }));
+
+    // Only positive, unambiguous hard billing is a skip.
+    for (const error of [
+        { status: 402, message: "Insufficient credits" },
+        { status: 429, type: "provider.unknown", code: "insufficient_quota" },
+        {
+            status: 402,
+            type: "provider.quota",
+            response: { body: JSON.stringify({ error: { code: "insufficient_quota" } }) },
+        },
+        { status: 400, message: "billing hard limit reached" },
+        { error: { code: "CreditLimitExceeded" } },
+        { status: 402, code: "billing_account_exhausted" },
+        { status: 429, type: "provider.unknown", code: "billing_account_exhausted" },
+        { status: 402, code: "account_billing_limit_exceeded" },
+    ]) {
+        assert(billingExhaustion(error), JSON.stringify(error));
+        assert(!temporary(error), JSON.stringify(error));
+    }
+    assert.equal(failureReason({ status: 402, code: "billing_account_exhausted" }), "Provider account unavailable");
+
+    // Ambiguous billing, authentication, refusal, policy and cancellation
+    // signals are explicit unsafe vetoes, never skips or cooldowns.
+    for (const error of [
+        { status: 402 },
+        { status: 402, type: "provider.quota" },
+        { status: 402, type: "provider.unknown" },
+        { status: 400, message: "Insufficient credits: private-account-detail" },
+        { status: 429, type: "provider.quota", message: "Insufficient credits raw-secret" },
+        { type: "provider.billing-limit" },
+        { status: 401 },
+        { status: 403 },
+        { status: 401, code: "insufficient_quota" },
+        { status: 429, type: "provider.auth", code: "insufficient_quota" },
+        { status: 402, type: "provider.content-filter" },
+        { status: 503, message: "request cancelled insufficient credits" },
+        { status: 402, type: "provider.rate-limit" },
+    ]) {
+        assert(!billingExhaustion(error), JSON.stringify(error));
+        assert(!temporary(error), JSON.stringify(error));
+    }
+
+    // Explicit reset or typed transient signals beat conflicting credit hints.
+    for (const error of [
+        { status: 402, type: "provider.free-limit" },
+        { status: 402, type: "provider.budget-limit" },
+        { status: 429, type: "provider.rate-limit" },
+        { status: 429, type: "provider.rate-limit", code: "insufficient_quota" },
+        { status: 429, type: "provider.budget-limit", code: "insufficient_quota" },
+    ]) {
+        assert(!billingExhaustion(error), JSON.stringify(error));
+        assert(temporary(error), JSON.stringify(error));
+    }
+});
+
+test("billing exhaustion skips the provider without consuming a cooldown and survives prompt recovery", () => {
+    const list = [
+        ...models,
+        { providerID: "a", id: "another", variants: [] },
+        { providerID: "d", id: "go", variants: [] },
+    ];
+    const chain = ["a/one", "a/another", "d/go"];
+    const billing = { status: 402, type: "provider.unknown", code: "insufficient_quota" };
+    const first = fallback(chain, list, parseRef("a/one"), undefined, 1000, 600, billing);
+    assert.equal(first.target, "d/go");
+    assert.deepEqual(first.failed, {});
+    assert.deepEqual(first.attempted, ["a/one"]);
+    assert.deepEqual(first.billing, { providers: ["a"], models: ["a/one"] });
+    assert(billingSkipped(parseRef("a/another"), first.billing));
+
+    // A transient cooldown on another provider is still recorded and recovered.
+    const second = fallback(chain, list, parseRef("d/go"), first, 1000, 600, {
+        status: 429,
+        type: "provider.rate-limit",
+    });
+    assert.equal(second.target, undefined);
+    assert.equal(second.failed["d/go"], 601000);
+    assert.equal(second.failed["a/one"], undefined);
+    assert.deepEqual(second.billing, first.billing);
+    const recovered = recover(chain, list, { preferred: "a/one", failed: {}, billing: first.billing }, 700000);
+    assert(recovered);
+    assert.equal(format(recovered), "d/go");
+    assert.equal(cleanBilling({ providers: ["a", "a", 7], models: ["a/one#high", "bad"] })?.providers[0], "a");
 });
 
 test("native storage layers changes over options, protects revisions and leaves routes untouched", async () => {

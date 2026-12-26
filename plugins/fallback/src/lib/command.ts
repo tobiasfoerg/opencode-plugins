@@ -9,6 +9,7 @@ type Field = Parameters<Forms["create"]>[0]["fields"][number];
 type Answer = string | string[];
 type Pending = { id: string; finish: (value?: Answer) => void };
 type Actions = {
+    explain(sessionID: string): Promise<void>;
     report(sessionID: string, range?: string): Promise<void>;
     settings(input?: Save): Promise<Result<Settings>>;
     status(id: string): Promise<Status>;
@@ -94,8 +95,10 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
 
     async function execute({ sessionID, prompt }: { sessionID: string; prompt: { text: string } }) {
         const [verb, ...args] = prompt.text.trim().split(/\s+/);
-        if (verb.toLowerCase() === "show") return actions.report(sessionID);
-        if (verb.toLowerCase() === "report") {
+        const verbName = verb.toLowerCase();
+        if (verbName === "explain") return actions.explain(sessionID);
+        if (verbName === "show") return actions.report(sessionID);
+        if (verbName === "report") {
             return actions.report(sessionID, args.join(" ").toLowerCase() || "7d");
         }
         if (pending.has(sessionID)) throw new Error("Finish or dismiss the open Fallback form first.");
@@ -171,15 +174,17 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
                     title: `${status.agent || "Session"} · ${status.selected || "Server default"}`,
                     description: statusLines(status, Date.now()).join("\n"),
                     options: [
+                        { value: "explain", label: "Explain current routing" },
                         { value: "show", label: "Show global configuration" },
                         { value: "init", label: "Review suggested chains" },
                         { value: "edit", label: "Edit settings" },
-                        { value: "reset", label: "Reset this agent’s cooldowns" },
+                        { value: "reset", label: "Reset this agent’s cooldowns and billing skips" },
                         { value: "done", label: "Done" },
                     ],
                 });
                 if (action === "done") return;
             }
+            if (action === "explain") return actions.explain(sessionID);
             if (action === "show") return actions.report(sessionID);
             if (action === "reset") {
                 const result = await actions.reset(sessionID);
@@ -187,7 +192,7 @@ export function fallbackCommand(forms: Forms, actions: Actions) {
                 return;
             }
             if (action !== "init" && action !== "edit") {
-                await show("Use /fallback show, /fallback init, /fallback edit or /fallback reset.");
+                await show("Use /fallback explain, /fallback show, /fallback init, /fallback edit or /fallback reset.");
                 return;
             }
             const sessionStatus = status ?? (await actions.status(sessionID));
