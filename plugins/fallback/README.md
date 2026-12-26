@@ -13,12 +13,12 @@ The [MIT license](LICENSE) includes the original notices for Apoorv Darshan and 
 
 ## Install
 
-Tested with OpenCode V2 **2.6.4**. To install globally
+Tested with OpenCode V2 **2.6.4** and **2.6.7**. To install globally
 from GitHub, run the command below. The `::path:` part selects
 Fallback inside this repository.
 
 ```sh
-opencode plugin add 'github:tobiasfoerg/opencode-plugins#fallback-v0.3.0::path:plugins/fallback'
+opencode plugin add 'github:tobiasfoerg/opencode-plugins#fallback-v0.4.0::path:plugins/fallback'
 ```
 
 Choose another tag from [Releases](https://github.com/tobiasfoerg/opencode-plugins/releases)
@@ -31,7 +31,7 @@ Keep existing plugins and configure Fallback only once.
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["github:tobiasfoerg/opencode-plugins#fallback-v0.3.0::path:plugins/fallback"],
+  "plugins": ["github:tobiasfoerg/opencode-plugins#fallback-v0.4.0::path:plugins/fallback"],
 }
 ```
 
@@ -50,17 +50,17 @@ release tag. Remove the entry to uninstall. For a global CLI installation,
 you can also run the following with the exact source you installed:
 
 ```sh
-opencode plugin remove 'github:tobiasfoerg/opencode-plugins#fallback-v0.3.0::path:plugins/fallback'
+opencode plugin remove 'github:tobiasfoerg/opencode-plugins#fallback-v0.4.0::path:plugins/fallback'
 ```
 
 ### Install from an archive or local checkout
 
-Download `fallback-v0.3.0.tar.gz` and its `.sha256` file from the same
+Download `fallback-v0.4.0.tar.gz` and its `.sha256` file from the same
 release. Adjust both filenames for other versions.
 
 ```sh
-shasum -a 256 -c fallback-v0.3.0.tar.gz.sha256
-tar -xzf fallback-v0.3.0.tar.gz
+shasum -a 256 -c fallback-v0.4.0.tar.gz.sha256
+tar -xzf fallback-v0.4.0.tar.gz
 ```
 
 Use the absolute path to the extracted `fallback` directory as the `plugins`
@@ -432,7 +432,7 @@ The example below uses fictional model IDs.
 See [Releasing](https://github.com/tobiasfoerg/opencode-plugins/blob/main/RELEASING.md)
 for local packaging, CI checks and GitHub Releases.
 
-Tested with OpenCode 2.6.4 and Rune contract 1.22. Use [Vite+](https://viteplus.dev/guide/)
+Tested with OpenCode 2.6.4 and 2.6.7 and Rune contract 1.22. Use [Vite+](https://viteplus.dev/guide/)
 and Node.js 26 from the repository root. The pnpm workspace pins the SDK,
 OpenCode CLI and Bun for development.
 

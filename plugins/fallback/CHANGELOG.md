@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/tobiasfoerg/opencode-plugins/compare/fallback-v0.3.0...fallback-v0.4.0) (2026-12-26)
+
 - Run `/fallback explain` to see which rule applies, where it came from, which models are eligible and what the next prompt will use. This read-only command respects manual selections, reports stale snapshots as unavailable and makes no model requests.
 - On confirmed credit or account billing exhaustion, skip that provider across models and variants. Only backups you configured can receive the conversation and incur charges. The session keeps the skip until `/fallback reset`, a manual model change or removal from the active chain.
 - Keep resettable limits on timed cooldowns. Authentication failures, ambiguous HTTP 401, 402 or 403 responses, `provider.quota` alone, policy blocks, content filters and cancellations stop retries without switching providers or recording a skip.
