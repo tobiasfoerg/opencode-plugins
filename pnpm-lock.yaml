@@ -203,8 +203,8 @@ importers:
   generators/plugin:
     dependencies:
       bingo:
-        specifier: 0.17.3
-        version: 0.17.3(zod@4.6.7)
+        specifier: 0.18.1
+        version: 0.18.1(zod@4.6.7)
       zod:
         specifier: ^4.4.3
         version: 4.6.7
@@ -1483,10 +1483,6 @@ packages:
   '@types/normalize-package-data@2.4.4':
     resolution: {integrity: sha512-37i+OaWTh9qeK4LSHPsyRC7NahnGotNuZvjLSgcPzblpHB3rrCJxAOgI5gCdKm7coonsaX1Of0ILiTcnZjbfxA==}
 
-  '@types/parse-path@7.1.0':
-    resolution: {integrity: sha512-EULJ8LApcVEPbrfND0cRQqutIOdiIgJ1Mgrhpy755r14xMohPTEpkV/k28SJvuOs9bHRFW8x+KeDAEPiGQPB9Q==}
-    deprecated: This is a stub types definition. parse-path provides its own type definitions, so you do not need this installed.
-
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
@@ -1773,8 +1769,8 @@ packages:
     resolution: {integrity: sha512-D7h4TDhpp2hHeyE5bfpec1YezXbIV5+ZxCvfwxoSdv9pQsWLTAWB2cwVvoeht2JxGpik1uTG2mociHxevN9Cfw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  bingo@0.17.3:
-    resolution: {integrity: sha512-cKSAU8mN3gB4hdPsW36FlcZXnbOb//Gao9gsMoECXBJ7tP17C5SE7gw+y1Sp6+b8NG+dxIlZyVcnrdWrCwFQ5A==}
+  bingo@0.18.1:
+    resolution: {integrity: sha512-pV3k7d1Kx3Km0DeaL9FFcFr/jHrqzqSMqN2A7lpWsYbpxItrOo6RecGNYR2RgEcXiBkzYO10L1uBBSkvONuURw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
@@ -2045,11 +2041,11 @@ packages:
     resolution: {integrity: sha512-kVCxPF3vQM/N0B1PmoqVUqgHP+EeVjmZSQn+1oCRPxd2P21P2F19lIgbR3HBosbB1PUhOAoctJnfEn2GbN2eZA==}
     engines: {node: '>=18'}
 
-  git-up@8.1.2:
-    resolution: {integrity: sha512-yx6ljzC+A6T+thY2Q7JEMCj+gAn3e8do1qlF4dbufLdUzCsjb/18rVLQ4dxD2Mjus+nnOX3/TAMOqfafo8rwYg==}
+  git-up@9.0.0:
+    resolution: {integrity: sha512-fWZCHJLfTUT27z8R3Sz4eBiD91oIqHjUIRdH4I+Rl7SyN6Wt3r2Q2SvUQVsueLwjJFBe47J5u0ndnYqYtl/VxQ==}
 
-  git-url-parse@16.1.1:
-    resolution: {integrity: sha512-LsklVS3TuMUSNSIpD71rU2tSNo7fOf9SDp6QJzUoN8R3KZZH/nVFn7q5kZIY7g0URpFIy4WcxluCc2Y0x2k38A==}
+  git-url-parse@17.0.0:
+    resolution: {integrity: sha512-S14YxdqBBTngZy0tQUMYqncr+l+OE3Y48KTvXHaxjB4Pha2FtH4Z5Aux/QeoWTqm4zj9JX6Qn46R4eZiLB+McA==}
 
   glob@13.0.5:
     resolution: {integrity: sha512-BzXxZg24Ibra1pbQ/zE7Kys4Ua1ks7Bn6pKLkVPZ9FZe4JQS6/Q7ef3LG1H+k7lUf5l4T3PLSyYyYJVYUvfgTw==}
@@ -2522,8 +2518,8 @@ packages:
   parse-path@7.1.2:
     resolution: {integrity: sha512-h+A18FpPFOuix3Ep9xWZc5EekoVVlXgV9jh49DsyooTw8ZXwDtbIBqQKM8CHpxnaFtwkO+HZ63J+Z2DTfCpmBg==}
 
-  parse-url@9.2.0:
-    resolution: {integrity: sha512-bCgsFI+GeGWPAvAiUv63ZorMeif3/U0zaXABGJbOWt5OH2KCaPHF6S+0ok4aqM9RuIPGyZdx9tR9l13PsW4AYQ==}
+  parse-url@11.2.1:
+    resolution: {integrity: sha512-q0EmJAKknPTDYvkJ9rW2cD/Y03YdKp6xrQnZlwPQp84h0q7DRT2JTT7lP3mGSzt3v4sUpag6/4yyEMImk5uxuw==}
     engines: {node: '>=14.13.0'}
 
   path-key@3.1.1:
@@ -4226,10 +4222,6 @@ snapshots:
 
   '@types/normalize-package-data@2.4.4': {}
 
-  '@types/parse-path@7.1.0':
-    dependencies:
-      parse-path: 7.1.2
-
   '@types/ws@8.18.2':
     dependencies:
       '@types/node': 26.6.12
@@ -4458,7 +4450,7 @@ snapshots:
       get-github-auth-token: 0.2.1
       octokit: 5.0.7
 
-  bingo@0.17.3(zod@4.6.7):
+  bingo@0.18.1(zod@4.6.7):
     dependencies:
       '@clack/prompts': 1.9.0
       all-properties-lazy: 0.1.1
@@ -4468,7 +4460,7 @@ snapshots:
       cached-factory: 0.3.0
       call-id: 0.1.0
       get-github-auth-token: 0.2.1
-      git-url-parse: 16.1.1
+      git-url-parse: 17.0.0
       hash-object: 5.1.0
       hosted-git-info: 10.1.1
       new-github-repository: 0.4.1
@@ -4716,14 +4708,14 @@ snapshots:
       '@sec-ant/readable-stream': 0.4.1
       is-stream: 4.0.1
 
-  git-up@8.1.2:
+  git-up@9.0.0:
     dependencies:
       is-ssh: 1.4.2
-      parse-url: 9.2.0
+      parse-url: 11.2.1
 
-  git-url-parse@16.1.1:
+  git-url-parse@17.0.0:
     dependencies:
-      git-up: 8.1.2
+      git-up: 9.0.0
 
   glob@13.0.5:
     dependencies:
@@ -5254,9 +5246,8 @@ snapshots:
     dependencies:
       protocols: 2.0.3
 
-  parse-url@9.2.0:
+  parse-url@11.2.1:
     dependencies:
-      '@types/parse-path': 7.1.0
       parse-path: 7.1.2
 
   path-key@3.1.1: {}
