@@ -6,7 +6,7 @@
   "type": "module",
   "bin": "./bin/index.ts",
   "dependencies": {
-    "bingo": "0.17.3",
+    "bingo": "0.18.1",
     "zod": "^4.4.3"
   }
 }
