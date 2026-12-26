@@ -13,6 +13,10 @@
     "plugins/fallback": {
       "component": "fallback",
       "extra-files": [{ "type": "toml", "path": "src/plugin.toml", "jsonpath": "$.version" }]
+    },
+    "plugins/inbox": {
+      "component": "inbox",
+      "extra-files": [{ "type": "toml", "path": "src/plugin.toml", "jsonpath": "$.version" }]
     }
   }
 }
