@@ -28,12 +28,12 @@
     "@anomaly/tear": "^0.4.0",
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
-    "@opencode/cli": "2.6.4",
-    "@opencode/plugin": "2.6.4",
+    "@opencode/cli": "2.6.7",
+    "@opencode/plugin": "2.6.7",
     "@types/node": "^26.0.0",
     "@vitest/coverage-v8": "5.1.2",
-    "bun": "1.4.5",
-    "oxc-parser": "0.163.0",
-    "vite-plus": "1.11.0"
+    "bun": "1.5.0",
+    "oxc-parser": "0.164.0",
+    "vite-plus": "1.11.1"
   }
 }
