@@ -1,0 +1,8 @@
+#:schema ../../../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "inbox"
+name = "Inbox"
+version = "0.1.0"
+contract = "1.22"
+description = "Review unread conversation replies and authorized highlights without marking them read."
+entry = "gui.ts"
+capabilities = ["server-rpc"]

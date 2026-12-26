@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "opencode-inbox",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Single-owner inbox for reviewing OpenCode V2 conversation replies and authorized project highlights.",
+  "type": "module",
+  "files": [
+    "src/*.ts",
+    "src/lib/*.ts",
+    "src/plugin.toml",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "cd ../.. && vp test plugins/inbox",
+    "test:tear": "tear test --runs 200",
+    "test:live": "node tests/live/inbox.mjs",
+    "verify": "bash ../../scripts/verify.sh inbox",
+    "package": "bash ../../scripts/package.sh inbox"
+  },
+  "exports": {
+    ".": "./src/server.ts",
+    "./gui-experimental": "./src/plugin.toml",
+    "./rpc": "./src/rpc.ts"
+  }
+}
