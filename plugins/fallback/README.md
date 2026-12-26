@@ -101,13 +101,24 @@ batch selection. The cooldown is shared across rules and defaults to 600 seconds
 - **`/fallback report [today|7d|30d]`** posts a session summary without
   starting a model turn or asking for confirmation. The default is seven
   calendar days including today. Local collection is on by default.
+- **`/fallback explain`** posts one read-only explanation of this session’s
+  effective rule and its source, ordered chain with variants, and each entry’s eligibility:
+  billing/account skip (no timer) versus timed cooldown, unavailable model or
+  unsupported variant, disabled rule and retry-only exclusions. It shows the
+  next-prompt recovery or blocked reason, keeps a manual selection ahead of
+  the chain, and opens no form or model turn. This snapshot reads the latest
+  saved server overrides and catalog without publishing them; if those lookups
+  fail or change during the snapshot, it reports that routing is unavailable
+  without leaking the underlying error. It cannot verify provider access,
+  predict a future failure, or guarantee that the host has retries left.
 - **`/fallback show`** posts one read-only notice with the global configuration:
   every configured agent, model pattern and provider default, including disabled
   rules, ordered models, variants and the shared cooldown. It opens no form
   and starts no model turn.
-- **`/fallback`** opens the interactive menu. For session-specific routing,
-  active cooldowns and last failure, use **Fallback: Show active chain** in
-  the native palette or ask OpenCode to run `fallback_status`.
+- **`/fallback`** opens the interactive menu, including **Explain current
+  routing**. For session-specific routing, active cooldowns and last failure,
+  use **Fallback: Show active chain** in the native palette or ask OpenCode to
+  run `fallback_status`.
 - **`/fallback edit build`** opens `build` directly. For an unconfigured
   agent with a known primary, choose a backup or copy backups from another
   agent. Otherwise choose a primary first.
@@ -120,7 +131,7 @@ batch selection. The cooldown is shared across rules and defaults to 600 seconds
   Use **Disable rule** to keep the chain and suspend automatic routing.
   A disabled rule suppresses lower-priority rules for the same source.
   Use **Enable rule** to resume, or remove the last entry and save to delete.
-- **`/fallback reset`** clears cooldowns and the last failure for this session’s active agent and
+- **`/fallback reset`** clears timed cooldowns, billing/account skips and the last failure for this session’s active agent and
   restores its preferred model, including a manual choice. It sends no
   prompt. The provider can still refuse a request before its limit resets.
 
@@ -352,13 +363,33 @@ The example below uses fictional model IDs.
    models and variants are skipped. OpenCode 2.6.4 allows ten ordinary
    retries per request. Diagnostics warn above ten eligible entries because
    a manual selection outside the list can use the initial attempt.
-3. The plugin handles rate limits, quota, usage limits such as
-   `provider.chatgpt-limit`, insufficient credits and overload errors, HTTP
-   402, 429 and 5xx. It leaves authentication failures, ordinary bad
-   requests and auxiliary calls such as summaries to OpenCode. When the last
-   eligible model fails, Fallback records its cooldown and stops retrying.
-   Status uses fixed, human-readable failure reasons instead of raw provider
-   response text.
+3. The plugin handles temporary rate limits, resettable usage limits such as
+   `provider.chatgpt-limit`, overload errors, ordinary 429 and 5xx responses
+   with the existing retry and cooldown policy. Only positive, unambiguous hard
+   billing failures are treated as billing skips: structured provider credit
+   codes such as `insufficient_quota` or `CreditLimitExceeded` (or an exact
+   fixed credit message) and structured account billing codes such as
+   `billing_account_exhausted`,
+   `account_billing_limit_exceeded` or `account_credits_exhausted`. An explicit reset time or typed transient
+   rate limit wins over a conflicting credit hint and keeps ordinary cooldown
+   behavior, including workspace budgets. Ambiguous failures—bare 401/403 or
+   bare 402, `provider.quota` alone, ambiguous credit wording, authentication or
+   policy/auth conflicts, content filters and cancellations—veto retries
+   explicitly without switching models, adding a skip or adding a cooldown.
+   On a positive hard billing failure, Fallback stops retrying that provider,
+   does not add a timed cooldown, and immediately tries the next configured
+   healthy model or provider, including an explicit OpenCode Go backup. That
+   provider stays skipped until `/fallback reset`, a manual model change, or a
+   rule change that removes it from the routed chain; editing unrelated rules
+   does not clear the skip, and returning to it is never a blind retry loop.
+   Add Go or other paid providers as explicit chain entries only when you
+   consent to their usage or credits. A positive billing failure with no
+   configured chain is reported once in that execution but is not persisted as
+   a route skip. Fallback does not switch models for ordinary bad requests,
+   context overflow or auxiliary calls such as summaries. When no eligible
+   candidate remains, the retry stops cleanly and Fallback shows a fixed reason
+   rather than a raw provider body. Status uses fixed, human-readable failure
+   reasons including **Insufficient credits** or **Provider account unavailable**.
    Fallback reads the latest saved rule after looking up available models.
    If a switch is already underway, the save waits for it to finish. Disabling
    a rule stops retries on its automatic backup and preserves OpenCode’s

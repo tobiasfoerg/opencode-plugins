@@ -3,14 +3,16 @@ import { Model, Plugin, Provider } from "@opencode/plugin";
 import type { AgentEditor } from "@opencode/plugin/promise/agent";
 import {
     available,
+    billingSkipped,
     catalog,
     chainFor,
     cleanAttempted,
     format,
     key,
+    noModelReason,
     object,
     parseRef,
-    recover,
+    recoveryPlan,
     ruleFor,
     validate,
 } from "./chains.ts";
@@ -20,6 +22,7 @@ import {
     routeAttempted,
     routeKey,
     serverRoutes,
+    type Route,
     type Selection,
     type Session,
 } from "./server-routes.ts";
@@ -32,6 +35,7 @@ import type { ReportQuery, ReportChange } from "./report-types.ts";
 import { diagnostics, isDisabled } from "./rules.ts";
 import { configGeneration, configStore } from "./config.ts";
 import { fallbackCommand, globalReport } from "./command.ts";
+import { explainText } from "./explain.ts";
 import { registerTools } from "./tools.ts";
 import rpc from "./rpc.ts";
 import type { ModelEntry, ModelRef, Result, Save, Settings, Status, SwitchNotice } from "./types.ts";
@@ -115,10 +119,10 @@ export default Plugin.define({
             () => catalogContext.run(Symbol(), inventory),
             () => catalogContext.getStore() !== undefined,
         );
-        const first = (chain: string[]) => {
+        const first = (chain: string[], choices = models) => {
             for (const entry of chain) {
                 const model = parseRef(entry);
-                if (available(models, model)) return model;
+                if (available(choices, model)) return model;
             }
         };
 
@@ -259,6 +263,22 @@ export default Plugin.define({
             settings,
             status,
             reset,
+            async explain(sessionID) {
+                const description = await explainSession(sessionID).catch(
+                    () =>
+                        "Fallback routing is unavailable. Check the session and settings, then try /fallback explain again.",
+                );
+                try {
+                    await ctx.session.synthetic({
+                        sessionID,
+                        resume: false,
+                        text: "Fallback routing explanation displayed. No action required.",
+                        description,
+                    });
+                } catch {
+                    throw new Error("Could not display the Fallback explanation.");
+                }
+            },
             async report(sessionID, range) {
                 // Only the description contains the requested data. Keep it
                 // out of the model-facing text and leave idle sessions asleep.
@@ -340,10 +360,58 @@ export default Plugin.define({
         await ctx.command.transform((editor) => {
             editor.add({
                 name: "fallback",
-                description: "Model fallback: report [today|7d|30d], show, init, edit [agent or pattern] or reset",
+                description:
+                    "Model fallback: explain, report [today|7d|30d], show, init, edit [agent or pattern] or reset",
                 execute: command.execute,
             });
         });
+
+        async function explainSession(sessionID: string) {
+            // Read fresh settings without publishing transforms or reloading agents.
+            const generation = configGeneration();
+            const epoch = catalogSource.epoch;
+            const [saved, choices, info] = await Promise.all([readConfig(), inventory(), session(sessionID)]);
+            const current = await selection(sessionID, info);
+            const agent = info.agent;
+            let base: ModelRef | undefined;
+            if (!current.manual && !current.route?.manual) {
+                const observed = await defaultModel(agent);
+                const override =
+                    !isDisabled(saved.config, "agents", agent) && first(saved.config.agents[agent] ?? [], choices);
+                // A removed transform may still mask the underlying host default.
+                // Wait for normal synchronization instead of predicting from it.
+                if (!override && !isDisabled(config, "agents", agent) && first(config.agents[agent] ?? []))
+                    throw new Unavailable();
+                base = override || observed || undefined;
+            }
+            if (generation !== configGeneration() || epoch !== catalogSource.epoch) throw new Unavailable();
+            // A manual pin or route write can land while the catalog and saved
+            // settings are being read. Revalidate the session selection before
+            // returning a snapshot, or report unavailable rather than stale.
+            const latest = await session(sessionID);
+            const latestSelection = await selection(sessionID, latest);
+            const confirmed = await session(sessionID);
+            if (
+                generation !== configGeneration() ||
+                epoch !== catalogSource.epoch ||
+                latest.agent !== agent ||
+                confirmed.agent !== agent ||
+                ref(confirmed.model) !== ref(latest.model) ||
+                JSON.stringify(latestSelection) !== JSON.stringify(current)
+            )
+                throw new Unavailable();
+            return explainText({
+                config: saved.config,
+                sources: saved.sources,
+                models: choices,
+                now: Date.now(),
+                agent,
+                selected:
+                    latestSelection.manual ?? (latestSelection.route ? parseRef(latestSelection.route.target) : base),
+                defaultModel: base,
+                selection: latestSelection,
+            });
+        }
 
         async function settings(input?: Save): Promise<Result<Settings>> {
             try {
@@ -550,32 +618,33 @@ export default Plugin.define({
             if (!stored && !chain.length) return done({ info, selection: current });
             if (!provider || !preferred) throw new Unavailable("No default model is available. Select a model first.");
             const now = Date.now();
-            const allowed = new Set([preferred, ...chain].map((entry) => key(parseRef(entry))));
-            const failed =
-                reset || !chain.length
-                    ? {}
-                    : Object.fromEntries(
-                          Object.entries(route?.failed || {}).filter(([ref, until]) => until > now && allowed.has(ref)),
-                      );
-            const next = recover(chain, models, { preferred, failed }, now);
+            const routeBilling = route?.billing;
+            const { allowedRefs, failed, billing, next } = recoveryPlan(
+                chain,
+                models,
+                preferred,
+                reset ? undefined : route,
+                now,
+            );
             if (!next) {
-                if (Object.keys(failed).length)
-                    throw new Unavailable(
-                        "All eligible models are cooling down. Wait for recovery or run /fallback reset.",
-                    );
-                throw new Unavailable("No configured model is available. Use /fallback edit or select a model.");
+                const cooling = Object.keys(failed).length > 0;
+                throw new Unavailable(noModelReason({ cooling, billing: Boolean(billing) }));
             }
             if (reset && format(next) !== preferred) throw new Error(`Preferred model unavailable: ${preferred}`);
             if (!stored && selected && format(next) === format(selected) && format(next) === preferred)
                 return done({ info, selection: current });
             const target = format(next);
             // A genuinely new user prompt resets the per-turn attempted set.
-            // Keep active cooldowns in both fields so none can be revisited.
-            const attempted = reset ? cleanAttempted([target]) : cleanAttempted([target, ...Object.keys(failed)]);
+            // Keep active cooldowns and billing skips in both fields so none can be revisited.
+            const skipped = billing ? allowedRefs.filter((entry) => billingSkipped(entry, billing)).map(key) : [];
+            const attempted = reset
+                ? cleanAttempted([target])
+                : cleanAttempted([target, ...Object.keys(failed), ...skipped]);
             const priorAttempted = route?.attempted ? cleanAttempted(route.attempted) : undefined;
             const sameAttempted =
                 priorAttempted?.length === attempted.length &&
                 priorAttempted?.every((ref, index) => ref === attempted[index]);
+            const sameBilling = JSON.stringify(routeBilling) === JSON.stringify(billing);
             if (
                 route &&
                 stored?.target === target &&
@@ -585,10 +654,11 @@ export default Plugin.define({
                 route.source === source &&
                 Object.keys(failed).length === Object.keys(route.failed).length &&
                 sameAttempted &&
+                sameBilling &&
                 !(reset && route.lastFailure)
             )
                 return done({ info, selection: current });
-            const applied = await select(sessionID, info, stored, {
+            const nextRoute: Route = {
                 agent,
                 provider,
                 source,
@@ -598,7 +668,9 @@ export default Plugin.define({
                 failed,
                 attempted,
                 ...(!reset && route?.lastFailure && { lastFailure: route.lastFailure }),
-            });
+                ...(billing ? { billing } : {}),
+            };
+            const applied = await select(sessionID, info, stored, nextRoute);
             if (!applied) throw new Unavailable("Session selection changed. Retry with your selected model.");
             if (!reset && route && route.target !== target) {
                 if (route.failed[key(next)] && target === preferred) history.mark(sessionID, "cooldown");

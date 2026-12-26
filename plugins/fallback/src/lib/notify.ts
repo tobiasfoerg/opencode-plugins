@@ -135,17 +135,17 @@ export function notifications(ctx: Plugin.Context, signal: AbortSignal) {
         const texts =
             kind === "exhausted"
                 ? {
-                      session: `Fallback exhausted${label}: ${reason} No unattempted backup remains; check /fallback status or run /fallback reset after recovery.`,
-                      parent: `Child session ${input.sessionID}${agent ? ` (${agent})` : ""} is blocked: fallback exhausted. ${reason} Open that session or check /fallback status.`,
+                      session: `Fallback exhausted${label}: ${reason} No eligible backup remains. Check /fallback explain or run /fallback reset after recovery.`,
+                      parent: `Child session ${input.sessionID}${agent ? ` (${agent})` : ""} is blocked: fallback exhausted. ${reason} Open that session and run /fallback explain.`,
                   }
                 : kind === "no-chain"
                   ? {
-                        session: `Fallback stopped${label}: ${reason} No usable fallback chain is configured; check /fallback settings or select a model.`,
-                        parent: `Child session ${input.sessionID}${agent ? ` (${agent})` : ""} is blocked: no usable fallback chain. ${reason} Open that session or check /fallback settings.`,
+                        session: `Fallback stopped${label}: ${reason} No usable fallback chain is configured. Check /fallback show or select a model.`,
+                        parent: `Child session ${input.sessionID}${agent ? ` (${agent})` : ""} is blocked: no usable fallback chain. ${reason} Check the server rules with /fallback show.`,
                     }
                   : {
                         session: `Fallback blocked this request${label}: ${reason}`,
-                        parent: `Child session ${input.sessionID}${agent ? ` (${agent})` : ""} is blocked: ${reason} Open that session or check /fallback settings.`,
+                        parent: `Child session ${input.sessionID}${agent ? ` (${agent})` : ""} is blocked: ${reason} Open that session and run /fallback explain.`,
                     };
         const text = "Fallback could not route this request. Check the session notice or Fallback settings.";
         const base = ["failure", kind, input.sessionID, key, reason];

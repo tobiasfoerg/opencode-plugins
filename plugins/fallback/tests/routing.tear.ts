@@ -13,8 +13,9 @@ const models = catalog(
 const config = validate({
     cooldownSeconds: 1,
     patterns: {
-        "a/*": ["a/main#low", "missing/model", "b/fast#low", "c/last"],
+        "a/*": ["a/main#low", "missing/model", "b/fast#low"],
         "b/*": ["d/unapproved"],
+        "*/*": ["b/fast#high", "c/last"],
     },
 });
 

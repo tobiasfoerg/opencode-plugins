@@ -358,7 +358,8 @@ test("multi-hop exhaustion posts once to session and parent without raw payloads
         assert.match(sessionMessages()[0].description ?? "", /Fallback exhausted for general/);
         assert.match(sessionMessages()[0].description ?? "", /ChatGPT usage limit reached/);
         assert.match(parentMessages()[0].description ?? "", /Child session s/);
-        assert.match(parentMessages()[0].description ?? "", /Open that session or check \/fallback status/);
+        assert.match(sessionMessages()[0].description ?? "", /Check \/fallback explain/);
+        assert.match(parentMessages()[0].description ?? "", /Open that session and run \/fallback explain/);
         assert.doesNotMatch(JSON.stringify(app.messages), /raw-secret-body|Subscription Sharing/);
         assert(app.messages.every((message) => message.resume === false));
 
@@ -406,6 +407,7 @@ test("blocked prompt, revoked backup and no-chain retry post durable notices", a
         assert(notice);
         assert.match(notice.description ?? "", /Fallback stopped for general/);
         assert.match(notice.description ?? "", /No usable fallback chain/);
+        assert.match(notice.description ?? "", /Check \/fallback show/);
         assert.doesNotMatch(JSON.stringify(revoked.messages), /raw-fixture/);
     } finally {
         await revoked.close();
@@ -464,6 +466,50 @@ test("notifications stay synthetic and non-waking so Inbox excludes their turns"
     }
 });
 
+test("OpenAI insufficient credits -> verified OpenCode Go fallback posts one sanitized notice without a cooldown", async () => {
+    const app = await openServer();
+    try {
+        const before = await app.rpc.read();
+        assert(!("error" in before));
+        const config = structuredClone(before.config);
+        config.agents.otherFree = ["openai/gpt-6.2-sol", "opencode-go/deepseek-v4.1-flash#high"];
+        assert(!("error" in (await app.rpc.save({ revision: before.revision, config }))));
+        app.sessions.s = { agent: "otherFree", model: parseRef("openai/gpt-6.2-sol") };
+        const sol = await app.prompt("s", "otherFree");
+        assert(sol);
+        const retry = await app.failEvent(
+            sol,
+            { retry: true, delay: 500 },
+            { status: 402, type: "provider.unknown", code: "insufficient_quota", message: "raw-secret-account" },
+        );
+        assert.deepEqual(retry.decision, { retry: true, delay: 0 });
+        assert.equal(app.messages.length, 0);
+        const go = await app.request("s");
+        assert.equal(format(go.model), "opencode-go/deepseek-v4.1-flash#high");
+        const status = await app.rpc.status({ sessionID: "s" });
+        assert.equal(status.selected, "opencode-go/deepseek-v4.1-flash#high");
+        assert.equal(status.preferred, "openai/gpt-6.2-sol");
+        assert.deepEqual(status.cooldowns, {});
+        await app.emit("session.step.started", {
+            sessionID: "s",
+            agent: "otherFree",
+            model: go.model,
+            assistantMessageID: "m-go",
+        });
+        await app.emit("session.step.ended", { sessionID: "s", assistantMessageID: "m-go", finish: "stop" });
+        await app.emit("session.execution.succeeded", { sessionID: "s", id: "exec-billing-go" });
+        assert.equal(app.messages.length, 1);
+        const notice = app.messages[0];
+        assert.equal(notice.sessionID, "s");
+        assert.equal(notice.resume, false);
+        assert.match(notice.description ?? "", /openai\/gpt-6\.2-sol → opencode-go\/deepseek-v4\.1-flash#high/);
+        assert.match(notice.description ?? "", /Insufficient credits/);
+        assert.doesNotMatch(JSON.stringify(app.messages), /raw-secret-account|private-account/);
+    } finally {
+        await app.close();
+    }
+});
+
 test("OpenAI → Go (no credits) → catch-all free success posts one sanitized notice", async () => {
     const data = new Map<string, unknown>();
     const app = await openServer(data);
@@ -497,7 +543,7 @@ test("OpenAI → Go (no credits) → catch-all free success posts one sanitized 
         const second = await app.failEvent(
             go,
             { retry: true, delay: 500 },
-            { status: 402, type: "provider.quota", message: "Insufficient credits raw-secret-credit" },
+            { status: 402, type: "provider.unknown", code: "insufficient_quota", message: "raw-secret-credit" },
         );
         assert.deepEqual(second.decision, { retry: true, delay: 0 });
         const free = await app.request("s");
@@ -576,8 +622,9 @@ test("OpenAI → Go (no credits) → catch-all free failure exhausts without rev
         assert.equal(
             await app.fail(go, undefined, {
                 status: 402,
-                type: "provider.quota",
-                message: "Insufficient credits raw-secret-credit",
+                type: "provider.unknown",
+                code: "insufficient_quota",
+                message: "raw-secret-credit",
             }),
             true,
         );
@@ -605,7 +652,7 @@ test("OpenAI → Go (no credits) → catch-all free failure exhausts without rev
             /Fallback exhausted for otherFree: Free usage limit reached/,
         );
         assert.match(parentMessages[0].description ?? "", /Child session s .*fallback exhausted/);
-        assert.doesNotMatch(JSON.stringify(app.messages), /raw-secret|Subscription Sharing|Insufficient credits raw/);
+        assert.doesNotMatch(JSON.stringify(app.messages), /raw-secret|Subscription Sharing/);
         const status = await app.rpc.status({ sessionID: "s" });
         assert.equal(status.selected, paths.general[1]);
         assert.equal(status.rule, "pattern:openai/*");
