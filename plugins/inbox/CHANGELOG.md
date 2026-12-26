@@ -1,0 +1,18 @@
+# Inbox changelog
+
+## Unreleased
+
+## 0.1.0
+
+### Review replies and decisions
+
+- Opt in to collect new, settled replies from selected conversations on one OpenCode service. Authorize project highlights separately by source, event and work. Collection starts off and never imports earlier history.
+- Select the `/inbox` command on supported clients to review items in native forms. Browse every filtered view with Next page and Previous page, then return to the same view after reviewing or updating an item.
+- Open the experimental Rune panel from the sidebar. See the top three items needing attention, jump to a source message, step through unread replies and use keyboard shortcuts. Opening a conversation or an item never marks it read.
+- Keep unread, saved and action states independent. On trusted servers, mark a specific revision read, save, snooze, archive or resolve a manual follow-up. Rune supports Undo. Genuine requests must be answered in their source conversation.
+
+### Before enabling
+
+- Use only on a private, authenticated single-owner service. Review is read-only by default. Setting `personal` to `trusted-single-owner` allows personal changes by clients and privileged plugins with service access. Inbox cannot verify a human click.
+- Trusted services can show bounded local reply previews. Sensitive prose may appear. Disabling previews deletes stored excerpts and withdraws pending review forms. The host can retain settled form fields for up to ten minutes on OpenCode 2.6.7.
+- Revocation, source deletion and authorized retraction remove affected entries. Inbox reports capture gaps. It sends no push notifications or analytics and starts no model turns.

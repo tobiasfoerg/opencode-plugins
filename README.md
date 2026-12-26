@@ -8,6 +8,7 @@ Plugins for [OpenCode V2](https://opencode.ai/docs/). Each plugin has its own in
 | Plugin                        | What it does                                                                                       | Links                                                                                      |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | [Fallback](plugins/fallback/) | Retries failed requests on approved backup models and restores the preferred model after cooldown. | [Install](plugins/fallback/README.md#install) · [Changelog](plugins/fallback/CHANGELOG.md) |
+| [Inbox](plugins/inbox/)       | Reviews authorized conversation replies and curated project highlights in a single-owner inbox.    | [Install](plugins/inbox/README.md#install) · [Changelog](plugins/inbox/CHANGELOG.md)       |
 
 Use [Issues](https://github.com/tobiasfoerg/opencode-plugins/issues) for bugs and suggestions. Pull requests are by invitation. Report security issues [privately](SECURITY.md).
 

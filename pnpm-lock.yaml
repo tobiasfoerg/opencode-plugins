@@ -211,6 +211,8 @@ importers:
 
   plugins/fallback: {}
 
+  plugins/inbox: {}
+
 packages:
 
   '@ai-sdk/provider@3.0.19':

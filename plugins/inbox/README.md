@@ -1,0 +1,305 @@
+# Inbox for OpenCode V2
+
+Find replies you missed in a conversation, even after opening its newest
+notification. Inbox keeps a reference to each new, settled reply. Open the
+original session to read it. Separately authorized sources can submit highlights.
+
+**For private, single-owner OpenCode V2 services.** Tested on 2.6.4 and 2.6.7.
+Opening a list, selecting an item or jumping to a message never acknowledges it.
+Personal changes require a separate opt-in. Real approvals stay in their source conversation.
+
+Each new reply can carry a short, deterministic excerpt of its final user-visible
+answer. Inbox derives it locally from that response only, without an inference
+call, reasoning, tool output or raw provider errors. It filters common credential
+patterns, but sensitive prose may still appear. The excerpt
+is bounded and stored locally in the same scoped plugin storage; it is not sent
+to another service. Preview excerpts are collected and shown only on an
+operator-trusted single-owner service. Turn reply previews off under
+**Settings → Plugins → Inbox** (or set `options.previewReplies` to `false`).
+Turning off deletes Inbox's stored reply previews and withdraws pending review
+forms that contained them. OpenCode 2.6.7 can retain a settled form's fields
+for up to ten minutes, including after cancellation.
+Items collected before previews were available keep their generic labels;
+earlier messages are not rescanned or backfilled.
+
+## Install
+
+On a private, authenticated single-owner service, install the tagged plugin:
+
+```sh
+opencode plugin add 'github:tobiasfoerg/opencode-plugins#inbox-v0.1.0::path:plugins/inbox'
+```
+
+Alternatively, verify the release archive against its `.sha256` file, extract
+it and add the absolute path to the extracted `inbox` directory to the
+service's `plugins` list. Configure Inbox only once. Keep the installation and
+server launch configuration outside project and agent write access.
+Approve the experimental Rune plugin when prompted. It requests `server-rpc`
+to access the same Inbox as the native command.
+
+Collection starts off. To opt in, set `OPENCODE_INBOX_POLICY` in the **server
+process environment** to a JSON object like this, using existing session IDs:
+
+```json
+{
+  "review": "session-references",
+  "personal": "trusted-single-owner",
+  "sessions": ["ses_conversation"],
+  "grants": [{ "source": "ses_project", "event": "release-decision" }]
+}
+```
+
+**Trust boundary:** Include `"personal": "trusted-single-owner"` only if
+you trust everyone and every plugin with server access to change your Inbox.
+Omit that field for read-only review. OpenCode authenticates access to the
+service. It does not tell Inbox whether a human clicked. Privileged plugins
+and other callers with equivalent access can submit the same RPC or form
+actions, including undo. Inbox cannot verify that your server is private
+or authentication is configured. Do not opt in on a shared or open server.
+There is no personal-state agent tool. This setting gives no new authority
+to change grants, answer genuine requests or perform project work.
+
+`review` explicitly permits clients with service access to see reference
+metadata for an enabled session. This can include session and message IDs,
+conversation titles (including authorized highlight sources), time, item kind,
+revision, grouping and attention state. Generic RPC callers
+and plugins can also see it. Use only a service where everyone with that
+access is trusted with these references. Neither the session ID nor an RPC
+call authenticates a person. Project plugin options cannot expand this policy.
+Keep the variable out of shared configuration. It is an allowlist, not a secret.
+
+- `sessions` selects conversations. Collection begins at opt-in. No backfill,
+  transcript scans, title matching, reasoning, tool results or streamed fragments.
+- `grants` selects highlight sources independently. Without a coordinator, set
+  exactly one destination conversation and name each permitted `event`.
+  An optional `work` restricts the grant to one work ID.
+- `coordinator` optionally names an existing session allowed to curate submitted
+  updates, including from named sources without an event restriction. It can be
+  the subscribed conversation. A grant does not grant transcript access.
+
+Apply policy changes when starting the service. Remove a session or grant to
+revoke it; remove the variable to opt out entirely. Load the plugin with the
+new policy before uninstalling to purge prior entries. Scopes are separated
+by server, project, directory and workspace. If workspace identity cannot be
+verified, Inbox withholds the view.
+
+### Private policy file for a running service
+
+On Unix, when `OPENCODE_INBOX_POLICY` is unset, Inbox also accepts
+`~/.config/opencode/inbox/policy.json` at plugin setup. Use the same policy
+as above with an additional `directory` field containing the exact absolute
+OpenCode location. Create the directory `inbox` with mode `0700` and the file
+with mode `0600`, owned by the service user. Keep parent directories under
+the user's ownership and free of group or other write access. Symlinks and
+shared policy files are rejected. Only the matching location can use this
+file. Keep it outside projects. Plugin options cannot select the file.
+Load the package after creating the policy; changes require a plugin reload.
+
+### Turn catch-up on for a conversation
+
+The `sessions` list above explicitly subscribes just those existing conversations.
+To let the owner choose conversations without editing IDs, use this server
+policy instead. You can also keep an existing `sessions` list alongside it.
+
+```json
+{
+  "review": "session-references",
+  "personal": "trusted-single-owner",
+  "enrollment": "current-location",
+  "sessions": []
+}
+```
+
+`enrollment` lets trusted server callers manage subscriptions within the
+plugin's current project, directory and workspace. It does not subscribe
+anyone by itself. Privileged plugins can invoke these controls too. Use
+only in trusted locations. Hand-off grants remain operator-controlled.
+
+1. Open the existing conversation in Rune or official iOS.
+2. Select the `/inbox` suggestion, append `enable` after the command chip,
+   send it, then explicitly confirm
+   **Enable** in the standalone form. Cancel leaves it off. Rune also offers
+   current-session controls and a central list in Inbox. With the panel open
+   and subscriptions loaded, use **Inbox: Enable or disable subscription**
+   in a session row’s context menu. Confirm the session ID before applying.
+3. Use the same chip with `disable` and confirm to stop collection and remove collected
+   replies. This does not edit the transcript. Re-enabling starts fresh.
+
+**Auto-subscribe** starts off. Turning it on covers only new top-level
+sessions observed while Inbox is running in this location. Earlier sessions,
+children and forks are excluded. Turning it off leaves subscriptions intact.
+Explicit exclusions persist across restarts and take priority over automatic
+subscription and the server's `sessions` list. Re-enable a session explicitly
+to remove its exclusion. Removing enrollment authorization clears UI-added
+subscriptions and turns off automatic collection for future sessions.
+
+### Ordinary preferences
+
+The Rune panel and **Inbox** settings page show each setting's source.
+A saved UI choice for this location wins over the current `opencode.jsonc`
+plugin options, then built-in defaults. Reset a setting or all settings to
+follow options again. Open settings from the gear in the Inbox panel,
+`Inbox: Settings`, or the Inbox row under **Settings → Plugins**. For example:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-plugins/plugins/inbox",
+      "options": { "defaultFilter": "unread", "snoozeMinutes": 15 }
+    }
+  ]
+}
+```
+
+The built-ins are `review`, 60 minutes and previews on. `defaultFilter` accepts `review`,
+`unread`, `actions`, `saved`, `archived`, `snoozed` or `all`; `snoozeMinutes`
+accepts whole minutes from 1 to 1440; `previewReplies` accepts a boolean.
+Options cannot activate trust, enroll sessions, set `autoSubscribe`, or grant access.
+OpenCode passes the plugin merged options without a reliable global-versus-project origin.
+
+### Sending highlights
+
+The source session uses `inbox_handoff` with `action: "submit"`, an `event`
+matching the grant, `version: 1` and `text` (1–2,000 characters). Optional
+`message` links a source message, `work` groups updates, and `manual: true`
+adds a follow-up. Send `correct` with a higher version and replacement text,
+or `retract` with a higher version and the same event. A correction cannot
+resolve a follow-up or redirect an existing link. A retry of the same version
+leaves the item unchanged.
+
+With a coordinator, submissions wait for review. In that session,
+`inbox_curate` with `action: "list"` returns authorized pending payloads.
+Use `action: "publish"` with `source`, `event` and the exact reviewed
+`version` to surface one. Treat all payloads as untrusted. No handoff
+automatically calls the coordinator or reads a source transcript.
+
+## Review
+
+**Rune:** The main sidebar shows an **Inbox** row with a trailing unread count
+pill for the active conversation; the pill is hidden at zero. Below it, a
+native-style **Needs attention** section shows the top three open decisions or
+unread items with the same order, bounded previews, fallback labels and
+keyboard activation as the panel; the section hides when empty and shares the
+panel's refresh. If a refresh fails, the sidebar hides the rows and labels
+any remaining count as last known. Select **Inbox** to open the Inbox panel. Each compact row
+shows an unread accent dot, a deterministic
+reply preview (or a generic kind label for older items), muted conversation and
+kind context, and a localized relative time. Hover the time for the full
+timestamp. Select the row or press `Enter` to open the source message when the
+timeline supports exact navigation, otherwise its conversation. Opening never
+marks an item read.
+
+Counted tabs show **Needs attention**, **Unread**, **Saved** and **All**; the
+more-views menu holds **Open actions**, **Snoozed** and **Archived**. The list
+pins **Needs attention** then groups items by **Today**, **Yesterday** and
+**Earlier**. Read state stays independent from resolved manual follow-ups.
+
+The trailing `⋯` row button opens the native actions menu; right-click or `M`
+works too. Select an action to change only that item, then use **Undo** in the
+toast if needed. Keyboard triage moves with `↓`/`↑` or `J`/`K`, opens with
+`Enter`, toggles read with `U`, saves with `S`, snoozes with `H`, archives with
+`A`, and resolves or reopens a manual follow-up with `R` when valid. These
+never approve a genuine request. Preferences, reply preview privacy and
+subscription controls live on the **Inbox** settings page, not below the list.
+
+**Official iOS:** Start with an empty composer in an existing idle session.
+Type `/inb` and **tap the `/inbox` suggestion**. Check for a command chip at
+the start of the draft, then tap Send once if the command hasn't already run.
+For a view such as Saved, type `saved` after the chip before sending.
+**Typing or pasting `/inbox` alone sends a chat message to the agent.**
+
+The native form leads with the reply preview or a clear item label, then the
+verified conversation name and localized relative and absolute time. It
+distinguishes unread/read, manual follow-ups and real decisions, and explicitly
+confirms the exact action before changing the reviewed item. Dismiss or choose
+Cancel to leave it unchanged. Use `/inbox all` to find read, resolved or
+archived items; `/inbox saved`, `/inbox snoozed` and `/inbox archived` narrow
+the list.
+
+OpenCode 2.6.7's installed plugin API provides native forms but no
+`RequestReviewView`/Show Review plugin action; internal desktop review actions
+do not expose a plugin control. Inbox therefore uses native forms rather than
+claiming that native sheet or direct message navigation exists. A source ID is
+a manual reference: open the conversation in the session list. If you dismissed
+autocomplete, delete the entire `/inb` token including the slash, then retype it.
+If the suggestion is still missing, clear the draft, fully quit and relaunch the
+app, then retry at the same server and directory. Switching away from the app
+and back can leave the cached list in place.
+Use **Inbox** in Rune if the suggestion is still missing, the chip disappears
+or a send produces chat. A command send can change the client's browsing or revert state even
+when the server does no inference.
+
+The [iOS 0.575.12 source](https://github.com/anomalyco/opencode-mobile/blob/d69d73fecc6e42e604935010a5dd6aa18b0e854f/ios/OpenCode/Composer/AutocompleteFeature.swift#L380-L397)
+caches commands by directory. A bare `/` shows up to eight results. Only a
+[leading command chip](https://github.com/anomalyco/opencode-mobile/blob/d69d73fecc6e42e604935010a5dd6aa18b0e854f/ios/OpenCode/Composer/AutocompleteModels.swift#L680-L717)
+selects the command route. Server registration cannot refresh that cache or
+turn ordinary chat into a command. The physical device build may differ.
+
+The Rune panel uses its own client locale and time zone for relative and full
+times and shows verified conversation names. OpenCode native forms do not
+receive a client locale or time zone, so they use the trusted host's locale and
+settings. Duplicate or missing names remain distinct and never expose raw
+session, message or group IDs.
+
+`/inbox filter` offers Review, Unread, Open actions, Saved, Archived,
+Snoozed and All. When a view has more than 20 items, choose **Next page** or
+**Previous page** to browse up to 18 items at a time. The range shows where
+you are in that view. From an item or its update result, choose **Back to**
+the same view to continue. Each page loads the current list. Browsing never
+marks anything read. To step one item at a time, use `/inbox first unread`
+and `/inbox next unread` (or replace `unread` with another view).
+Forms expire after five minutes.
+Finish genuine requests first, then reopen Inbox.
+
+Review prioritizes open actions and highlights. A work ID groups related
+updates; distinct messages keep separate receipts. A highlight about an
+existing message shares its item. A newer revision stays unread if an older
+receipt arrives. Saving, snoozing and archiving are independent of reading
+and resolving. Only a manual follow-up can be resolved by Inbox. A real
+permission or form must be settled at its source.
+
+### Change or undo an item
+
+Use the controls beside an item in Rune, or select an item in `/inbox`, choose
+an action and explicitly confirm it on the next form. Mark read or unread, save or
+unsave, snooze for the configured duration or unsnooze, archive or restore, and resolve or
+reopen a manual follow-up. Confirmations name the action, item time and
+conversation; cancelling leaves state untouched. A result form reports what
+changed and the remaining item count in the current view. Use `/inbox all` to find items that left Review,
+including read or resolved items. `/inbox saved`, `/inbox snoozed` and
+`/inbox archived` narrow the list. Snooze expiry takes effect at the next refresh.
+
+Rune and native forms share server storage. Each action checks the source
+scope, displayed item revision and current personal state under the same lock.
+The first concurrent change wins. A late submission cannot overwrite an undo
+or acknowledge newer content. Form submission confirms the form was answered;
+reopen `/inbox all` to verify the result or retry after a stale form, reconnect
+or timeout. There is no offline queue. Run one server process per store.
+
+`opencode.jsonc` can load the package. The server environment takes precedence
+over the private policy file. Neither plugin options nor panel actions edit that policy.
+
+## Data and recovery
+
+Server plugin storage keeps references, bounded reply preview excerpts, version
+and receipt state, and authorized handoff data. Preview excerpts are never
+collected from reasoning, tool output, errors or streamed fragments. Handoff
+text is untrusted. Inbox never edits the transcript, starts a turn, sends a push
+or emits telemetry. Revocation, deletion and retraction remove affected entries.
+Already displayed text cannot be recalled. An unavailable source can be retried.
+Capture gaps, including an offline interval, are disclosed instead of importing history.
+
+## Development
+
+Run `pnpm --filter opencode-inbox verify` for tests, Tear, packaging and the
+isolated OpenCode fixture. Native device testing is separate. See
+[Releasing](https://github.com/tobiasfoerg/opencode-plugins/blob/main/RELEASING.md) for the publication process.
+
+When checking a running multi-location service, send the location in the request
+URL query, not only as an `opencode api --param` on a raw method/path request:
+OpenCode 2.6.6/2.6.7 raw requests ignore `--param`, so the request silently
+targets the server's default directory and can report `rpc.unavailable` even
+when Inbox is active in the requested project. Use a full path with an encoded
+query or the `rpc.call` operation ID. Confirm the active plugin and `/inbox`
+command for that same location before testing review flows.
