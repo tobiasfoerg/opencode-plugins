@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## [0.5.0](https://github.com/tobiasfoerg/opencode-plugins/compare/fallback-v0.4.0...fallback-v0.5.0) (2026-12-26)
+
+
+### Features
+
+* **fallback:** add catch-all routing, durable notices, and override controls ([59faf85](https://github.com/tobiasfoerg/opencode-plugins/commit/59faf8507d974bf4231b1d947dd5e298e19e4760))
+* **fallback:** explain routing and skip providers on confirmed billing exhaustion ([fdd7fe9](https://github.com/tobiasfoerg/opencode-plugins/commit/fdd7fe9ca151b6e8ab63967c34597134ea246d5f))
+* **fallback:** report model usage and verified recoveries ([4b0d786](https://github.com/tobiasfoerg/opencode-plugins/commit/4b0d7865b9b8651a137e111abb005849bf01bdfe))
+
 ## [0.4.0](https://github.com/tobiasfoerg/opencode-plugins/compare/fallback-v0.3.0...fallback-v0.4.0) (2026-12-26)
 
 - Run `/fallback explain` to see which rule applies, where it came from, which models are eligible and what the next prompt will use. This read-only command respects manual selections, reports stale snapshots as unavailable and makes no model requests.
