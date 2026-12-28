@@ -280,6 +280,13 @@ or timeout. There is no offline queue. Run one server process per store.
 `opencode.jsonc` can load the package. The server environment takes precedence
 over the private policy file. Neither plugin options nor panel actions edit that policy.
 
+### Batch receipts
+
+On a trusted single-owner service, the `bulk` and `undoBulk` RPC methods change
+read states for a complete filter selection. They check the exact item revisions
+and edits. The server keeps up to eight Undo receipts in memory for five minutes.
+Like individual read actions, these calls rely on trusted service access.
+
 ## Data and recovery
 
 ### Automatic cleanup
@@ -296,6 +303,18 @@ message positions per conversation in memory. An older or conflicting position
 cannot justify deleting another reply. A named boundary can still be removed.
 When the range is uncertain, Inbox keeps unproven references, drops potentially
 stale excerpts and reports a gap. Temporary failures preserve the records.
+
+On a trusted single-owner service, Inbox automatically archives a fully read,
+unsaved ordinary reply after 30 days without activity. The clock starts at the
+latest of the reply, the last personal edit and snooze expiry. Existing reads
+without a recorded date get a full 30 days from the first trusted check.
+Checks run at startup, on lists and as new entries arrive. There is no timer.
+Unread items, saved items, active snoozes, highlights, mixed items and
+decisions are excluded. Find the reply under **Archived** or `/inbox archived`
+and choose **Restore**. The read state and source link survive; the old
+excerpt is discarded, including for eligible replies archived by hand.
+This keeps active lists shorter. Archived references and replay markers still
+occupy storage. No conversation history is scanned or modified.
 
 ### Stored data
 

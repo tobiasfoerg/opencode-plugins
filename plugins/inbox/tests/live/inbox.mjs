@@ -903,7 +903,35 @@ try {
     const [approval] = await listForms(subscribed);
     const pending = await until(all, (v) => v.rows.some((r) => r.action === "form"), "real pending request");
     const decision = pending.rows.find((r) => r.action === "form");
-    for (const op of ["resolve", "reopen"]) assert.deepEqual(await mutate(decision, op), { applied: false });
+    const batch = (rows, op) => ({
+        sessionID: subscribed,
+        filter: "all",
+        op,
+        items: rows
+            .filter((item) => item.unread === (op === "read"))
+            .map(({ id, revision, edit }) => ({ id, revision, edit })),
+    });
+    const markRead = batch(pending.rows, "read");
+    assert.deepEqual(await rpc("bulk", markRead), { applied: true });
+    const read = await all();
+    assert(read.rows.every((item) => !item.unread));
+    assert.equal(read.rows.find((item) => item.id === decision.id).action, "form");
+    const post = (input) => ({ ...input, items: input.items.map((item) => ({ ...item, edit: item.edit + 1 })) });
+    const markUnread = batch(read.rows, "unread");
+    assert.deepEqual(await rpc("bulk", markUnread), { applied: true });
+    assert.deepEqual(await rpc("bulk", markRead), { applied: false });
+    assert((await all()).rows.every((item) => item.unread));
+    assert.deepEqual(await rpc("undoBulk", post(markRead)), { applied: false });
+    assert.deepEqual(await rpc("undoBulk", post(markUnread)), { applied: true });
+    assert.deepEqual(await rpc("undoBulk", post(markUnread)), { applied: false });
+    const restored = await all();
+    assert(restored.rows.every((item) => !item.unread));
+    const currentDecision = restored.rows.find((item) => item.id === decision.id);
+    assert.equal(currentDecision.action, "form");
+    console.log(
+        "Inbox: bulk read/unread and exact Undo retained the real pending form and rejected stale changes and replay.",
+    );
+    for (const op of ["resolve", "reopen"]) assert.deepEqual(await mutate(currentDecision, op), { applied: false });
     assert.deepEqual(
         (await listForms(subscribed)).map((f) => f.id),
         [approval.id],

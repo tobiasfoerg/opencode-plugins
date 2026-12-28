@@ -1,13 +1,15 @@
 import type { Plugin } from "@opencode/plugin";
-import { change, eventKey, put, rows } from "./attention.ts";
+import { change, changeItem, eventKey, put, rows } from "./attention.ts";
 import type { Sink } from "./capture.ts";
 import { access, destination, forget, granted, inspect, type SessionAccess } from "./scope.ts";
 import { extractPreview, PREVIEW_MAX_LENGTH } from "./preview.ts";
-import { preferences, setPreference, subscriptions } from "./preferences.ts";
+import { preferences, setPreference, subscriptions, validFilter } from "./preferences.ts";
 import { applyRevert, type RevertProof } from "./revert.ts";
 import { enroll, reconcile, updateSubscription } from "./enrollment.ts";
+import { archiveAttended } from "./retention.ts";
 import { reconcileRequests, settle } from "./settlement.ts";
 import type {
+    BulkInput,
     Change,
     Entry,
     Item,
@@ -119,6 +121,7 @@ export async function service(
             state.settings.sessions.filter((id) => verified.has(id)),
             signal,
         );
+        if (trusted && !signal.aborted) archiveAttended(state, verified, started, true);
     });
 
     const allowed = async (id: string) => !signal.aborted && (await access(ctx, id)) === "ok";
@@ -209,6 +212,7 @@ export async function service(
                     if (preview !== undefined) clean.preview = preview;
                 }
                 if (!put(state, clean)) return;
+                if (trusted) archiveAttended(state, new Set([entry.source]), Date.now());
                 // Attention owns field projection; retain the accepted preview alongside it.
                 const key = eventKey(clean.source, clean.event);
                 for (const item of state.items) {
@@ -318,6 +322,7 @@ export async function service(
                 if (reconciled.scopeViolation) return unavailable();
                 const current = preferences(state, options);
                 if (!trusted || !current.previewReplies) clearPreviews(state);
+                if (trusted && !signal.aborted) archiveAttended(state, sources, Date.now());
                 const partial = new Set<string>();
                 const items = state.items.flatMap((item) => {
                     const entries = item.entries.filter((e) => visible(state, sessionID, e));
@@ -385,6 +390,121 @@ export async function service(
             return !signal.aborted && now < expiresAt && change(state, input, now);
         });
     }
-    const review: Review = trusted ? { list, change: apply, ...(manage ? { subscription } : {}) } : { list };
-    return { sink, review, allowed, apply, preference, output };
+    // Keep only recent, successful batches in this service instance. A receipt
+    // binds scope, direction, filter and the exact ordered post-edit targets.
+    // Never infer an inverse set from the current view.
+    const receipts = new Map<string, { until: number; read: number[] }>();
+    async function batch(
+        sessionID: string,
+        input: Omit<BulkInput, "sessionID">,
+        expiresAt: number,
+        undo: boolean,
+    ): Promise<boolean> {
+        if (!trusted || typeof sessionID !== "string" || !sessionID || (!manage && !ids.has(sessionID))) return false;
+        if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+        const raw = input as unknown as Record<string, unknown>;
+        const keys = Object.keys(raw);
+        if (keys.length !== 3 || !keys.every((key) => key === "filter" || key === "op" || key === "items"))
+            return false;
+        const filter = raw.filter;
+        const op = raw.op;
+        const items = raw.items;
+        if (!validFilter(filter) || (op !== "read" && op !== "unread")) return false;
+        if (!Array.isArray(items) || items.length === 0) return false;
+        const requested: BulkInput["items"] = [];
+        const seen = new Set<string>();
+        for (const candidate of items) {
+            if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
+            const prototype = Object.getPrototypeOf(candidate);
+            if (prototype !== Object.prototype && prototype !== null) return false;
+            const record = candidate as Record<string, unknown>;
+            if (Object.keys(record).length !== 3) return false;
+            const { id, revision, edit } = record;
+            if (
+                typeof id !== "string" ||
+                id.length === 0 ||
+                !Number.isSafeInteger(revision) ||
+                (revision as number) < 1 ||
+                !Number.isSafeInteger(edit) ||
+                (edit as number) < 0
+            )
+                return false;
+            if (seen.has(id)) return false;
+            seen.add(id);
+            requested.push({ id, revision: revision as number, edit: edit as number });
+        }
+        const key = JSON.stringify([
+            sessionID,
+            filter,
+            op,
+            requested.map(({ id, revision, edit }) => [id, revision, undo ? edit : edit + 1]),
+        ]);
+        const rejected = Symbol("bulk rejected");
+        const read: number[] = [];
+        try {
+            const applied = await store.update(async (state) => {
+                if (!manage && !state.settings.sessions.includes(sessionID) && state.settings.coordinator !== sessionID)
+                    return false;
+                const byId = new Map(state.items.map((item) => [item.id, item]));
+                const sources = new Set<string>([sessionID]);
+                for (const target of requested) {
+                    const item = byId.get(target.id);
+                    if (
+                        !item ||
+                        item.revision !== target.revision ||
+                        (item.edit ?? 0) !== target.edit ||
+                        target.edit >= Number.MAX_SAFE_INTEGER ||
+                        item.read < item.revision !== (undo ? op === "unread" : op === "read") ||
+                        !item.entries.length ||
+                        !item.entries.every((entry) => visible(state, sessionID, entry))
+                    )
+                        return false;
+                    for (const entry of item.entries) sources.add(entry.source);
+                }
+                if (!(await Promise.all([...sources].map(allowed))).every(Boolean)) return false;
+                const now = Date.now();
+                if (signal.aborted || !(now < expiresAt)) return false;
+                const receipt = receipts.get(key);
+                if (undo) {
+                    if (!receipt || now >= receipt.until) return false;
+                } else {
+                    const scoped = state.items.filter((item) =>
+                        item.entries.every((entry) => visible(state, sessionID, entry)),
+                    );
+                    const needed = rows({ ...state, items: scoped }, filter, now, true).filter(
+                        (row) => row.unread === (op === "read"),
+                    );
+                    if (needed.length !== requested.length || needed.some((row) => !seen.has(row.id))) return false;
+                }
+                const direction = undo ? (op === "read" ? "unread" : "read") : op;
+                for (const [index, target] of requested.entries()) {
+                    const item = byId.get(target.id)!;
+                    read.push(item.read);
+                    if (!changeItem(state, item, { ...target, op: direction }, now)) throw rejected;
+                    // Preserve the last previously read revision, including a
+                    // partially read item whose latest revision was unread.
+                    if (undo && receipt) item.read = receipt.read[index];
+                }
+                return true;
+            });
+            if (!applied) return false;
+            if (undo) receipts.delete(key);
+            else {
+                const now = Date.now();
+                for (const [id, value] of receipts) if (value.until <= now) receipts.delete(id);
+                if (receipts.size >= 8) receipts.delete(receipts.keys().next().value!);
+                receipts.set(key, { until: now + 300_000, read });
+            }
+            return true;
+        } catch (error) {
+            if (error === rejected) return false;
+            throw error;
+        }
+    }
+    const bulk: NonNullable<Review["bulk"]> = (id, input, expires = Infinity) => batch(id, input, expires, false);
+    const undoBulk: NonNullable<Review["bulk"]> = (id, input, expires = Infinity) => batch(id, input, expires, true);
+    const review: Review = trusted
+        ? { list, change: apply, bulk, undoBulk, ...(manage ? { subscription } : {}) }
+        : { list };
+    return { sink, review, allowed, apply, bulk, undoBulk, preference, output };
 }

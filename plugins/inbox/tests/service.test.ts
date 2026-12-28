@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vite-plus/test";
+import { test, vi } from "vite-plus/test";
 import type { Plugin } from "@opencode/plugin";
 import { put } from "../src/lib/attention.ts";
 import { applyHandoff } from "../src/lib/handoff.ts";
@@ -245,7 +245,14 @@ test("personal controls require separate operator trust; RPC cannot edit grants 
     assert.throws(() => settings({ sessions: ["*"] }));
     assert.throws(() => settings({ sessions: [sessionID], grants: [{ source }] }));
     assert.throws(() => settings({ sessions: [sessionID], grants: [{ source, event: "event", typo: "work" }] }));
-    assert.deepEqual(Object.keys(rpc.methods).sort(), ["change", "list", "preferences", "subscription"]);
+    assert.deepEqual(Object.keys(rpc.methods).sort(), [
+        "bulk",
+        "change",
+        "list",
+        "preferences",
+        "subscription",
+        "undoBulk",
+    ]);
     const allow = { ...config, review: "session-references", personal: "trusted-single-owner" };
     assert.equal(policy(JSON.stringify(allow)).trusted, true);
     assert.throws(() => policy(JSON.stringify({ ...allow, personal: true })));
@@ -255,6 +262,117 @@ test("personal controls require separate operator trust; RPC cannot edit grants 
     const view = await review.list(query);
     assert.equal(view.writable, false);
     assert.equal(await apply(sessionID, { id: view.rows[0].id, revision: 1, edit: 0, op: "save" }), false);
+});
+
+test("inactivity starts at read, survives restart, and archives once with guarded Restore and no preview replay", async () => {
+    const now = Date.now();
+    const month = 30 * 86_400_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+        const f = fixture();
+        const { sink, apply } = await f.open(config, true);
+        const entry = { ...reply("old"), preview: "Old excerpt" };
+        await sink.put(entry);
+        await sink.put({ ...reply("other"), preview: "Separate reply" });
+        clock.mockReturnValue(now + month);
+        const receipt = { id: "item_1", revision: 1, edit: 0, op: "read" as const };
+        assert(await apply(sessionID, receipt));
+        clock.mockReturnValue(now + 2 * month - 1);
+        const restarted = await f.open(config, true);
+        const archived = () => restarted.review.list({ sessionID, filter: "archived" });
+        assert.deepEqual((await archived()).rows, []);
+        clock.mockReturnValue(now + 2 * month);
+        const [row] = (await archived()).rows;
+        assert.equal(row.edit, 2);
+        assert.equal(row.unread, false);
+        assert.equal(row.message, "old");
+        assert.equal(row.preview, undefined);
+        assert.equal(await restarted.apply(sessionID, { ...receipt, edit: 1, op: "unread" }), false);
+        await restarted.sink.put(entry);
+        assert.deepEqual((await archived()).rows, [row]);
+        assert.equal((await restarted.review.list(query)).rows[0].preview, "Separate reply");
+        assert.equal((await restarted.review.list({ sessionID, filter: "all" })).rows.length, 2);
+        assert(!JSON.stringify(await f.store.read((s) => s)).includes("Old excerpt"));
+        assert(await restarted.apply(sessionID, { ...receipt, edit: 2, op: "restore" }));
+        assert.deepEqual((await archived()).rows, []);
+        clock.mockReturnValue(now + 3 * month);
+        await restarted.sink.put(reply("new"));
+        assert.equal(await f.store.read((s) => s.items[0].archived), true);
+    } finally {
+        clock.mockRestore();
+    }
+});
+
+test("saved and snoozed reads get a fresh grace period after unsave or expiry; mixed items and actions stay", async () => {
+    const now = Date.now();
+    const month = 30 * 86_400_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+        const f = fixture();
+        const { sink, apply, review } = await f.open(
+            { ...config, coordinator: sessionID, grants: [{ source: sessionID }] },
+            true,
+        );
+        for (const id of ["saved", "sleep", "shared", "manual"]) await sink.put(reply(id));
+        await f.store.update((state) => {
+            for (const id of ["shared", "manual"])
+                put(state, {
+                    source: sessionID,
+                    event: `highlight:${id}`,
+                    kind: "highlight",
+                    message: id,
+                    at: now,
+                    version: 1,
+                    ...(id === "manual" ? { action: { kind: "manual" as const } } : {}),
+                });
+        });
+        const all = () => review.list({ sessionID, filter: "all" });
+        for (const { id, revision, edit } of (await all()).rows)
+            assert(await apply(sessionID, { id, revision, edit, op: "read" }));
+        assert(await apply(sessionID, { id: "item_1", revision: 1, edit: 1, op: "save" }));
+        assert(await apply(sessionID, { id: "item_2", revision: 1, edit: 1, op: "snooze", until: now + 2 * month }));
+        clock.mockReturnValue(now + 2 * month - 1);
+        assert((await all()).rows.every((item) => !item.archived));
+        clock.mockReturnValue(now + 2 * month);
+        assert(await apply(sessionID, { id: "item_1", revision: 1, edit: 2, op: "unsave" }));
+        clock.mockReturnValue(now + 3 * month - 1);
+        assert((await all()).rows.every((item) => !item.archived));
+        clock.mockReturnValue(now + 3 * month);
+        const rows = (await all()).rows;
+        assert.deepEqual(
+            rows.filter((item) => item.archived).map((item) => item.message),
+            ["saved", "sleep"],
+        );
+        assert.equal(rows.find((item) => item.message === "manual")?.action, "manual");
+    } finally {
+        clock.mockRestore();
+    }
+});
+
+test("legacy read replies get grace; read-only review and outages cannot age them", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+        const f = fixture();
+        await f.open(config);
+        await f.store.update((state) => {
+            put(state, { ...reply("legacy"), at: 1 });
+            state.items[0].read = 1;
+        });
+        const readOnly = await f.open(config);
+        clock.mockReturnValue(now + 40 * 86_400_000);
+        await readOnly.review.list(query);
+        const { review } = await f.open(config, true);
+        assert.equal(await f.store.read((s) => s.items[0].archived), false);
+        clock.mockReturnValue(now + 70 * 86_400_000);
+        f.offline.add(sessionID);
+        assert.equal((await review.list(query)).unavailable, true);
+        assert.equal(await f.store.read((s) => s.items[0].archived), false);
+        f.offline.clear();
+        assert.equal((await review.list({ sessionID, filter: "archived" })).rows.length, 1);
+    } finally {
+        clock.mockRestore();
+    }
 });
 
 test("Rune turn anchors are short-lived metadata for the exact trusted reply and never reach storage", async () => {

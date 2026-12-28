@@ -6,7 +6,7 @@ import rpc from "./rpc.ts";
 import { operatorPolicy } from "./operator.ts";
 import { service, type OutputPolicy } from "./service.ts";
 import { createStore } from "./store.ts";
-import type { Change, Query, SubscriptionInput, PreferenceInput } from "./types.ts";
+import type { BulkInput, Change, Query, SubscriptionInput, PreferenceInput } from "./types.ts";
 
 export default Plugin.define({
     id: rpc.id,
@@ -55,6 +55,16 @@ export default Plugin.define({
                     if (!review.change) return { applied: false };
                     const { sessionID, ...change } = input as Change & { sessionID: string };
                     return { applied: await review.change(sessionID, change).catch(() => false) };
+                },
+                bulk: async (input) => {
+                    if (!review.bulk) return { applied: false };
+                    const { sessionID, ...bulk } = input as BulkInput;
+                    return { applied: await review.bulk(sessionID, bulk).catch(() => false) };
+                },
+                undoBulk: async (input) => {
+                    if (!review.undoBulk) return { applied: false };
+                    const { sessionID, ...bulk } = input as BulkInput;
+                    return { applied: await review.undoBulk(sessionID, bulk).catch(() => false) };
                 },
             });
             changed = () => {

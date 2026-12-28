@@ -1,4 +1,5 @@
 import { validPreview } from "./preview.ts";
+import { forgetActivity, recordActivity } from "./retention.ts";
 import type { Change, Entry, Filter, Item, Row, State } from "./types.ts";
 
 /** Identity for one source event. JSON tuple avoids delimiter collisions. */
@@ -15,7 +16,7 @@ export function eventKey(source: string, event: string): string {
  *   item. Other entries with the same `work` stay separate items and only share
  *   an opaque `group` label.
  * - `pending` belongs to the handoff layer and is never touched here.
- * - Only `put` and `remove` write `versions`.
+ * - Personal receipt clocks use a separate namespace from source events.
  */
 
 function isVersion(value: number): boolean {
@@ -123,6 +124,7 @@ export function put(state: State, entry: Entry): boolean {
         return true;
     }
 
+    forgetActivity(state, item);
     const existing = item.entries.find((candidate) => eventKey(candidate.source, candidate.event) === key);
     if (existing === undefined) item.entries.push(copy);
     else item.entries[item.entries.indexOf(existing)] = copy;
@@ -145,6 +147,7 @@ export function remove(state: State, predicate: (entry: Entry) => boolean): bool
             continue;
         }
         changed = true;
+        forgetActivity(state, item);
         for (const entry of item.entries) {
             if (kept.includes(entry)) continue;
             const key = eventKey(entry.source, entry.event);
@@ -162,14 +165,19 @@ export function remove(state: State, predicate: (entry: Entry) => boolean): bool
     return true;
 }
 
-export function change(state: State, change: Change, now: number): boolean {
-    const item = state.items.find((candidate) => candidate.id === change.id);
-    if (item === undefined) return false;
+export function changeItem(state: State, item: Item, change: Change, now: number): boolean {
     const edit = item.edit ?? 0;
     if (change.edit !== undefined && (change.edit !== edit || change.revision !== item.revision)) return false;
     if (!apply(item, change, now)) return false;
     item.edit = edit + 1;
+    recordActivity(state, item, now);
     return true;
+}
+
+export function change(state: State, change: Change, now: number): boolean {
+    const item = state.items.find((candidate) => candidate.id === change.id);
+    if (item === undefined) return false;
+    return changeItem(state, item, change, now);
 }
 
 function apply(item: Item, change: Change, now: number) {

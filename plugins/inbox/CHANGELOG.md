@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On trusted services, archive fully read, unsaved ordinary replies after 30 days of inactivity. Restore keeps the source link and read state. Expired previews are discarded.
+- Support exact batch read changes and Undo for trusted clients.
+
 - Recheck captured decisions and committed reverts without scanning history. Keep references when the source is temporarily unavailable.
 
 ## 0.1.0
