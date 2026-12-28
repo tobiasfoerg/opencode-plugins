@@ -25,9 +25,7 @@ earlier messages are not rescanned or backfilled.
 
 ## Upgrading from 0.1.0
 
-The following changes are pending release. The tagged 0.1.0 install below
-keeps its original behavior. Review these changes before upgrading a trusted
-single-owner service:
+Review these changes before upgrading a trusted single-owner service to 0.2.0:
 
 - **Opening can mark an item read.** Submitting an item or its named **Next**
   in a native form marks that revision read after Inbox successfully opens
@@ -55,7 +53,7 @@ single-owner service:
 On a private, authenticated single-owner service, install the tagged plugin:
 
 ```sh
-opencode plugin add 'github:tobiasfoerg/opencode-plugins#inbox-v0.1.0::path:plugins/inbox'
+opencode plugin add 'github:tobiasfoerg/opencode-plugins#inbox-v0.2.0::path:plugins/inbox'
 ```
 
 Alternatively, verify the release archive against its `.sha256` file, extract
