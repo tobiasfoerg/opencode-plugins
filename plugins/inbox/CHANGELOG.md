@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep **Inbox** and **Needs attention** together across sessions and screens. Reserve space for three previews so navigation stays in place. Fold the heading to reclaim the space; Rune remembers the choice across windows. The heading shows the full count when known.
+- Scroll the Rune panel independently of its controls. Switch between newest and oldest first, with open decisions pinned.
 - On trusted services, archive fully read, unsaved ordinary replies after 30 days of inactivity. Restore keeps the source link and read state. Expired previews are discarded.
 - Support exact batch read changes and Undo for trusted clients.
 
