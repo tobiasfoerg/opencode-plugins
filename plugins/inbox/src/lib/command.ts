@@ -1175,14 +1175,19 @@ export async function registerCommands(
                 if (!(await prepare(entry.sessionID, false))) return;
                 const receipt = undoBySession.get(entry.sessionID);
                 if (receipt?.undo !== entry.shortcut.undo) return;
-                undoBySession.delete(entry.sessionID);
                 const restored = await receipt
                     .undo(entry.sessionID, Math.min(entry.expiresAt, receipt.expiresAt), () =>
                         prepare(entry.sessionID, false),
                     )
                     .catch(() => false);
                 if (!restored)
-                    return status(entry.sessionID, "Undo unavailable", "Use Restore in /inbox archived.", false);
+                    return status(
+                        entry.sessionID,
+                        "Undo unavailable",
+                        "Reopen /inbox to retry or use Restore in /inbox archived.",
+                        false,
+                    );
+                undoBySession.delete(entry.sessionID);
                 await openSelection(entry.sessionID, entry.page.filter, false, entry.page.after, "Archive undone.");
                 return;
             }

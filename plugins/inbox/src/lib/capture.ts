@@ -350,15 +350,22 @@ export async function capture(
                     await sink.gap();
                     return;
                 }
+                // Even if the boundary has aged out, the commit position can
+                // prove that newer replies survived. Never infer a deletion
+                // range from that partial evidence.
+                const hasNewer =
+                    state &&
+                    commit !== undefined &&
+                    [...state.seqs.values()].some((seq) => seq !== undefined && seq > commit);
                 const proof: RevertProof | undefined =
-                    state && boundarySeq !== undefined && commit !== undefined
+                    state && (boundarySeq !== undefined || hasNewer) && commit !== undefined
                         ? { boundarySeq, commitSeq: commit, seqs: knownSequences(state.seqs) }
                         : undefined;
                 if (state) {
                     const dropBuffered = (id: string): boolean => {
                         const seq = state.seqs.get(id);
                         if (commit !== undefined && seq !== undefined && seq > commit) return false;
-                        if (proof === undefined) return true;
+                        if (proof?.boundarySeq === undefined) return true;
                         // An unknown buffered sequence could be in the reverted range.
                         return typeof seq !== "number" || seq >= proof.boundarySeq;
                     };
@@ -373,17 +380,15 @@ export async function capture(
                     }
                     state.visible.delete(to);
                     state.candidates.delete(to);
-                    if (
-                        commit === undefined ||
-                        ![...state.seqs.values()].some((seq) => seq !== undefined && seq > commit)
-                    ) {
+                    if (!hasNewer) {
                         state.turnAnchor = undefined;
                         state.origin = "unknown";
                     }
                     // Retain bounded provenance across duplicate commits so a
                     // replay can't invalidate later replies or their excerpts.
                 }
-                if (!proof || (state && [...state.replies].some((id) => !proof.seqs.has(id)))) await sink.gap();
+                if (proof?.boundarySeq === undefined || (state && [...state.replies].some((id) => !proof.seqs.has(id))))
+                    await sink.gap();
                 await sink.reverted?.(sessionID, to, proof);
                 return;
             }

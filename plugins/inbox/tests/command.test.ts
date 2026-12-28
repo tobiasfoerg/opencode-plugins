@@ -339,6 +339,7 @@ async function olderFixture(cleanup: unknown, previewReplies = true) {
     const provider = vi.fn(() => {
         throw new Error("Forbidden provider access");
     });
+    let failWrite = false;
     Object.assign(host.ctx.session, {
         get: async () => ({ id: owner, projectID: "project", location, title: "Private conversation" }),
     });
@@ -350,6 +351,7 @@ async function olderFixture(cleanup: unknown, previewReplies = true) {
         storage: {
             get: async () => structuredClone(data),
             set: async (_: string, next: typeof data) => {
+                if (failWrite) throw new Error("Temporary storage failure");
                 data = structuredClone(next);
             },
         },
@@ -362,6 +364,9 @@ async function olderFixture(cleanup: unknown, previewReplies = true) {
         current,
         policy,
         items: () => data.items,
+        setFailWrite: (value: boolean) => {
+            failWrite = value;
+        },
         provider,
         run: (text = "older") => host.run(text, owner),
         reply: async (answer: Record<string, unknown>) => {
@@ -415,6 +420,27 @@ test("native older review uses a single unselected multiselect, returns inline U
         );
         await f.host.emit("form.replied", { id: form.id, sessionID: owner, answer: { archive: ["1", "2"] } });
         assert(f.items().every((item) => !item.archived));
+    } finally {
+        await f.stop();
+    }
+});
+
+test("failed Undo persistence leaves the original batch available until expiry", async () => {
+    const f = await olderFixture(approval);
+    try {
+        await f.run();
+        await f.reply({ archive: ["1", "2"] });
+        f.setFailWrite(true);
+        await f.reply({ item: pageChoice(f.current(), "Undo archive") });
+        assert.deepEqual(
+            f.items().map((item) => item.archived),
+            [true, true, false, false],
+        );
+        f.setFailWrite(false);
+        await f.run("");
+        await f.reply({ item: pageChoice(f.current(), "Undo archive") });
+        assert(f.items().every((item) => !item.archived && item.read === 0));
+        assert(!optionValues(f.current()).includes("cleanup:undo"));
     } finally {
         await f.stop();
     }

@@ -7,7 +7,7 @@ export const MAX_TRACKED_SEQUENCES = 256;
 export type RevertProof = {
     readonly commitSeq: number;
     /** Durable sequence of the committed boundary message's insertion event. */
-    readonly boundarySeq: number;
+    readonly boundarySeq: number | undefined;
     /** Known message id -> durable insertion sequence for the same session. */
     readonly seqs: ReadonlyMap<string, number>;
 };
