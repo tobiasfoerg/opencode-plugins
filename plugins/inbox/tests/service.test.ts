@@ -37,7 +37,8 @@ function fixture(options: Record<string, unknown> = {}) {
         },
         session: {
             async get({ sessionID: id }: { sessionID: string }) {
-                if (missing.has(id)) throw { _tag: "Session.NotFoundError" };
+                if (missing.has(id)) throw { _tag: "Session.NotFoundError", sessionID: id };
+                if (offline.has("malformed")) throw { _tag: "Session.NotFoundError" };
                 if (offline.has(id)) throw new Error("Temporary outage");
                 return {
                     id,
@@ -254,6 +255,41 @@ test("personal controls require separate operator trust; RPC cannot edit grants 
     const view = await review.list(query);
     assert.equal(view.writable, false);
     assert.equal(await apply(sessionID, { id: view.rows[0].id, revision: 1, edit: 0, op: "save" }), false);
+});
+
+test("Rune turn anchors are short-lived metadata for the exact trusted reply and never reach storage", async () => {
+    const f = fixture();
+    const { sink, review } = await f.open(config, true);
+    await sink.put(reply("last"), "first-assistant");
+    assert.equal((await review.list(query)).rows[0].turnAnchor, "first-assistant");
+    assert(!JSON.stringify(await f.store.read((state) => state)).includes("first-assistant"));
+    await sink.put({ ...reply("last"), version: 2 });
+    assert.equal((await review.list(query)).rows[0].turnAnchor, undefined);
+});
+
+test("a missing-session error without source identity cannot purge a reply", async () => {
+    const f = fixture();
+    const { sink, review } = await f.open(config, true);
+    await sink.put(reply("keep"));
+    f.offline.add("malformed");
+    assert.equal((await review.list(query)).unavailable, true);
+    f.offline.clear();
+    assert.equal((await review.list(query)).rows[0].message, "keep");
+});
+
+test("committed revert only tombstones the named boundary reply, preserving distinct unread siblings", async () => {
+    const f = fixture();
+    const { sink, review } = await f.open(config, true);
+    await sink.put(reply("same"));
+    await sink.put(reply("same", second));
+    await sink.put(reply("after"));
+    await sink.reverted!(sessionID, "same");
+    await sink.put(reply("same"));
+    assert.deepEqual(
+        (await review.list(query)).rows.map((r) => r.message),
+        ["after"],
+    );
+    assert.equal((await review.list({ sessionID: second })).rows[0].message, "same");
 });
 
 test("two views share per-revision receipts; listing, navigating and stale submissions are inert", async () => {

@@ -1,13 +1,16 @@
 import type { Plugin } from "@opencode/plugin";
 import { extractPreview } from "./preview.ts";
+import { durableSequence, knownSequences, rememberSequence, type RevertProof } from "./revert.ts";
 import type { Entry } from "./types.ts";
 
 export type Sink = {
     created?: (source: string, at: number) => Promise<void>;
     subscribed: (source: string, at: number) => Promise<boolean | number>;
-    put: (entry: Entry) => Promise<void>;
+    put: (entry: Entry, turnAnchor?: string) => Promise<void>;
+    knownReply?: (source: string, message: string) => Promise<boolean>;
     settle: (source: string, kind: "permission" | "form", id: string) => Promise<void>;
     deleted: (source: string) => Promise<void>;
+    reverted?: (source: string, message: string, proof?: RevertProof) => Promise<void>;
     gap: () => Promise<void>;
 };
 
@@ -17,6 +20,7 @@ const TYPES = [
     "session.inbox.delivered",
     "session.inbox.cancelled",
     "session.text.ended",
+    "session.step.started",
     "session.step.ended",
     "session.step.failed",
     "session.execution.started",
@@ -28,6 +32,7 @@ const TYPES = [
     "session.compaction.failed",
     "session.deleted",
     "session.moved",
+    "session.revert.committed",
     "form.created",
     "form.replied",
     "form.cancelled",
@@ -40,11 +45,14 @@ type ObservedOrigin = Exclude<TurnOrigin, "unknown">;
 type SessionState = {
     since?: number;
     origin: TurnOrigin;
+    turnAnchor?: string;
+    candidateAnchors: Map<string, string>;
     inbox: Map<string, ObservedOrigin>;
     visible: Map<string, string[]>;
     candidates: Map<string, string | undefined>;
     replies: Set<string>;
     permissions: Set<string>;
+    seqs: Map<string, number | undefined>;
 };
 
 function sessionState(sessions: Map<string, SessionState>, sessionID: string): SessionState {
@@ -54,11 +62,13 @@ function sessionState(sessions: Map<string, SessionState>, sessionID: string): S
         // observed user input turn can contribute a reply.
         state = {
             origin: "unknown",
+            candidateAnchors: new Map(),
             inbox: new Map(),
             visible: new Map(),
             candidates: new Map(),
             replies: new Set(),
             permissions: new Set(),
+            seqs: new Map(),
         };
         sessions.set(sessionID, state);
     }
@@ -177,13 +187,35 @@ export async function capture(
             }
             case "session.inbox.delivered": {
                 const { sessionID, inboxID } = event.data;
-                if (!sessions.get(sessionID)?.inbox.has(inboxID)) return;
                 if (!(await active(sessionID, event.created))) return;
                 const state = sessionState(sessions, sessionID);
+                state.turnAnchor = undefined;
+                if (!state.inbox.has(inboxID)) {
+                    // The turn kind may be unknown after a restart, but a
+                    // delivered user/synthetic message still enters at this
+                    // durable sequence. Never retain its prompt payload.
+                    rememberSequence(state.seqs, inboxID, durableSequence(event, sessionID));
+                    return;
+                }
                 const kind = state.inbox.get(inboxID);
                 if (!kind) return;
                 state.inbox.delete(inboxID);
                 state.origin = kind;
+                rememberSequence(state.seqs, inboxID, durableSequence(event, sessionID));
+                return;
+            }
+            case "session.step.started": {
+                const { sessionID, assistantMessageID } = event.data;
+                if (!messageID(assistantMessageID)) return;
+                if (!(await active(sessionID, event.created))) return;
+                const state = sessionState(sessions, sessionID);
+                // After a restart or eviction the next step may update an old
+                // assistant row. Never substitute its new seq for insertion.
+                const seen =
+                    !state.seqs.has(assistantMessageID) &&
+                    (state.replies.has(assistantMessageID) || (await sink.knownReply?.(sessionID, assistantMessageID)));
+                rememberSequence(state.seqs, assistantMessageID, seen ? undefined : durableSequence(event, sessionID));
+                if (state.origin === "user") state.turnAnchor ??= assistantMessageID;
                 return;
             }
             case "session.text.ended": {
@@ -221,6 +253,8 @@ export async function capture(
                     assistantMessageID,
                     policy?.previewReplies === false ? undefined : extractPreview(joined),
                 );
+                if (state.turnAnchor && state.seqs.has(assistantMessageID))
+                    state.candidateAnchors.set(assistantMessageID, state.turnAnchor);
                 return;
             }
             case "session.step.failed": {
@@ -229,6 +263,7 @@ export async function capture(
                 // Failed steps, including retries, never contribute buffered text.
                 state.visible.clear();
                 state.candidates.clear();
+                state.candidateAnchors.clear();
                 return;
             }
             case "session.compaction.started":
@@ -238,6 +273,8 @@ export async function capture(
                 if (!state) return;
                 state.visible.clear();
                 state.candidates.clear();
+                state.candidateAnchors.clear();
+                state.turnAnchor = undefined;
                 return;
             }
             case "session.execution.started": {
@@ -245,6 +282,7 @@ export async function capture(
                 if (!state) return;
                 state.visible.clear();
                 state.candidates.clear();
+                state.candidateAnchors.clear();
                 return;
             }
             case "session.execution.succeeded": {
@@ -261,6 +299,9 @@ export async function capture(
                     for (const [assistantMessageID, preview] of candidates) {
                         if (state.replies.has(assistantMessageID)) continue;
                         state.replies.add(assistantMessageID);
+                        // Only a short duplicate cache. The store's event versions
+                        // reject older replays across restarts and evictions.
+                        if (state.replies.size > 256) state.replies.delete(state.replies.values().next().value!);
                         const entry: Entry & { preview?: string } = {
                             source: sessionID,
                             event: `reply:${assistantMessageID}`,
@@ -270,9 +311,11 @@ export async function capture(
                             message: assistantMessageID,
                             ...(preview === undefined || policy?.previewReplies === false ? {} : { preview }),
                         };
-                        await sink.put(entry);
+                        await sink.put(entry, state.candidateAnchors.get(assistantMessageID));
                     }
                 } finally {
+                    state.candidateAnchors.clear();
+                    state.turnAnchor = undefined;
                     if (state === sessions.get(sessionID)) state.origin = "unknown";
                 }
                 await verifiedAbsent(sessionID, state);
@@ -289,8 +332,59 @@ export async function capture(
                 if (!(await active(sessionID, event.created))) return;
                 state.visible.clear();
                 state.candidates.clear();
+                state.candidateAnchors.clear();
+                state.turnAnchor = undefined;
                 await verifiedAbsent(sessionID, state);
                 state.origin = "unknown";
+                return;
+            }
+            case "session.revert.committed": {
+                const { sessionID, to } = event.data;
+                if (!messageID(to) || !(await active(sessionID, event.created))) return;
+                const state = sessions.get(sessionID);
+                const boundarySeq = state?.seqs.get(to);
+                const commit = durableSequence(event, sessionID);
+                // A boundary observed only at or after this commit contradicts
+                // even a named deletion. A stale event must not erase it.
+                if (boundarySeq !== undefined && commit !== undefined && boundarySeq >= commit) {
+                    await sink.gap();
+                    return;
+                }
+                const proof: RevertProof | undefined =
+                    state && boundarySeq !== undefined && commit !== undefined
+                        ? { boundarySeq, commitSeq: commit, seqs: knownSequences(state.seqs) }
+                        : undefined;
+                if (state) {
+                    const dropBuffered = (id: string): boolean => {
+                        const seq = state.seqs.get(id);
+                        if (commit !== undefined && seq !== undefined && seq > commit) return false;
+                        if (proof === undefined) return true;
+                        // An unknown buffered sequence could be in the reverted range.
+                        return typeof seq !== "number" || seq >= proof.boundarySeq;
+                    };
+                    for (const id of state.visible.keys()) {
+                        if (dropBuffered(id)) state.visible.delete(id);
+                    }
+                    for (const id of state.candidates.keys()) {
+                        if (dropBuffered(id)) {
+                            state.candidates.delete(id);
+                            state.candidateAnchors.delete(id);
+                        }
+                    }
+                    state.visible.delete(to);
+                    state.candidates.delete(to);
+                    if (
+                        commit === undefined ||
+                        ![...state.seqs.values()].some((seq) => seq !== undefined && seq > commit)
+                    ) {
+                        state.turnAnchor = undefined;
+                        state.origin = "unknown";
+                    }
+                    // Retain bounded provenance across duplicate commits so a
+                    // replay can't invalidate later replies or their excerpts.
+                }
+                if (!proof || (state && [...state.replies].some((id) => !proof.seqs.has(id)))) await sink.gap();
+                await sink.reverted?.(sessionID, to, proof);
                 return;
             }
             case "session.deleted": {
