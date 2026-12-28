@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return to the updated list after an action. Keep confirmation for archive, manual follow-up decisions and subscription changes.
+
 - Keep **Inbox** and **Needs attention** together across sessions and screens. Reserve space for three previews so navigation stays in place. Fold the heading to reclaim the space; Rune remembers the choice across windows. The heading shows the full count when known.
 - Scroll the Rune panel independently of its controls. Switch between newest and oldest first, with open decisions pinned.
 - On trusted services, opening a **Needs attention** row from either Rune surface marks just the displayed revision read after navigation succeeds. Other filters and native form browsing remain passive.

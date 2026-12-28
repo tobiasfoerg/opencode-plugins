@@ -205,6 +205,8 @@ try {
                 XDG_STATE_HOME: join(root, "state"),
                 XDG_CONFIG_HOME: join(root, "xdg"),
                 OPENCODE_PASSWORD: password,
+                OPENCODE_DISABLE_MODELS_FETCH: "1",
+                OPENCODE_DISABLE_AUTOUPDATE: "1",
                 OPENCODE_INBOX_POLICY:
                     personal === "private-file"
                         ? undefined
@@ -302,6 +304,20 @@ try {
 
     const transcriptSecrets = [REPLY_A, HISTORY, UNRELATED_HISTORY, UNRELATED_NEW];
 
+    function optionText(option) {
+        return [option?.label, option?.description].filter((part) => typeof part === "string").join(" \n ");
+    }
+
+    function fieldText(field) {
+        return [
+            field?.title,
+            field?.description,
+            ...(field?.options ?? []).flatMap((option) => [option?.value, optionText(option)]),
+        ]
+            .filter((part) => typeof part === "string")
+            .join(" \n ");
+    }
+
     function assertInboxForm(form, title, secrets) {
         assert(form && typeof form === "object", "Missing Inbox form");
         assert.equal(typeof form.id, "string");
@@ -314,6 +330,10 @@ try {
         }
         // Inbox review surfaces carry references only, never transcript text.
         assertNoLeak(form, secrets, "Inbox form");
+        assert(
+            !/linked\s+(?:to\s+)?(?:a\s+)?source/i.test(JSON.stringify(form)),
+            "Inbox form exposed linked source text",
+        );
     }
 
     function assertReadOnlyForm(form) {
@@ -321,10 +341,10 @@ try {
             /^(read|mark[ _-]?read|resolve(?: follow-up)?|save|unsave|archive|restore|snooze|unsnooze|delete|remove|revoke)$/i;
         for (const field of form.fields ?? []) {
             for (const option of field.options ?? []) {
-                const value = String(option.value ?? "").trim();
-                const label = String(option.label ?? "").trim();
-                assert(!writeAction.test(value), `Read-only Inbox form exposes write action: ${value}`);
-                assert(!writeAction.test(label), `Read-only Inbox form exposes write action: ${label}`);
+                for (const candidate of [option.value, option.label, option.description]) {
+                    const value = String(candidate ?? "").trim();
+                    assert(!writeAction.test(value), `Read-only Inbox form exposes write action: ${value}`);
+                }
             }
         }
     }
@@ -517,15 +537,14 @@ try {
     assert.equal(selectionForm.fields[0].key, "item");
     const selectionOption = (selectionForm.fields[0].options ?? []).find((option) => option.value === row.id);
     assert(selectionOption, "Inbox selection form does not reference the captured item");
-    assert(!String(selectionOption.label).includes(subscribed), "Selection label leaked a raw session ID");
-    assert(!String(selectionOption.label).includes(reply.id), "Selection label leaked a raw message ID");
-    assert(!/\d{4}-\d{2}-\d{2}T/.test(String(selectionOption.label)), "Selection label used raw ISO time");
-    assert.match(
-        String(selectionOption.label),
-        /Inbox fixture subscribed/,
-        "Selection label did not resolve the session title",
-    );
-    assert(!/session [a-z0-9_-]+/i.test(String(selectionOption.label)), "Selection label used raw session jargon");
+    const selectionText = optionText(selectionOption);
+    assert(!selectionText.includes(subscribed), "Selection option leaked a raw session ID");
+    assert(!selectionText.includes(reply.id), "Selection option leaked a raw message ID");
+    assert(!/\d{4}-\d{2}-\d{2}T/.test(selectionText), "Selection option used raw ISO time");
+    assert.match(selectionText, /\b(?:Now|\d+[smhdwy])\b/i, "Selection option did not use compact list time");
+    assert.match(selectionText, /Inbox fixture subscribed/, "Selection option did not resolve the session title");
+    assert(!/session [a-z0-9_-]+/i.test(selectionText), "Selection option used raw session jargon");
+    assert(!/linked\s+(?:to\s+)?(?:a\s+)?source/i.test(selectionText), "Selection option exposed linked source text");
     await waitRequestsQuiet();
     assert.equal(requests.length, requestsBeforeForm, "/inbox triggered a model request while the form was open");
     assert.equal((await getMessages(subscribed)).length, messagesBeforeForm, "/inbox changed the transcript");
@@ -542,7 +561,7 @@ try {
     assertInboxForm(actionForm, /inbox.*reply/i, transcriptSecrets);
     assertReadOnlyForm(actionForm);
     assert.equal(actionForm.fields[0].key, "action");
-    assert.doesNotMatch(actionForm.fields[0].description ?? "", /\d{4}-\d{2}-\d{2}T|ses_/);
+    assert.doesNotMatch(fieldText(actionForm.fields[0]), /\d{4}-\d{2}-\d{2}T|ses_/);
     const actionValues = (actionForm.fields[0].options ?? []).map((option) => option.value);
     assert(actionValues.includes("done"), "Inbox action form has no Done choice");
     for (const write of ["read", "resolve", "save", "archive", "snooze", "delete", "revoke"]) {
@@ -716,11 +735,11 @@ try {
     assert.equal(pair.writable, true);
     const secondRow = pair.rows.find((r) => r.message === secondReply.id);
     assert(secondRow);
-    assert(secondRow);
     const expectedPreview = `Reply: ${secondMarker}`;
     assert.equal(secondRow.preview, expectedPreview, "Trusted capture did not store bounded final reply preview");
     const beforeOptOut = await startInbox(subscribed, 5000, "all");
     assert((await beforeOptOut.completion).ok);
+    assert.equal(beforeOptOut.form.fields[0].key, "item");
     assert(JSON.stringify(beforeOptOut.form).includes(expectedPreview));
     const optOut = await rpc("preferences", {
         sessionID: subscribed,
@@ -742,9 +761,10 @@ try {
     assert(!JSON.stringify(hidden).includes(expectedPreview), "Opt-out left stored preview visible");
     const fallback = await startInbox(subscribed, 5000, "all");
     assert(fallback.form, "Expected fallback selection form after opt-out");
+    assert.equal(fallback.form.fields[0].key, "item");
     const fallbackOption = (fallback.form.fields[0].options ?? []).find((o) => o.value === secondRow.id);
     assert(fallbackOption, "Opt-out native selection lost the item");
-    assert(!String(fallbackOption.label).includes(expectedPreview), "Native form kept deleted preview");
+    assert(!optionText(fallbackOption).includes(expectedPreview), "Native form kept deleted preview");
     await cancelForm(subscribed, fallback.form.id);
     await until(
         () => listForms(subscribed),
@@ -752,6 +772,11 @@ try {
         "preview opt-out form cancelled",
     );
     assert((await fallback.completion).ok);
+    assert.deepEqual(
+        (await all()).rows,
+        hidden.rows,
+        "Cancelling a trusted selection before submission changed Inbox state",
+    );
     const reenablePreview = await rpc("preferences", {
         sessionID: subscribed,
         revision: hidden.preferences.revision,
@@ -768,10 +793,51 @@ try {
     );
     const noTurns = await waitRequestsQuiet();
     const noTranscript = await getMessages(subscribed);
+    const optionFor = (form, value) => (form.fields[0].options ?? []).find((option) => option.value === value);
+    const rowByID = async (id) => {
+        const found = (await all()).rows.find((r) => r.id === id);
+        assert(found, `Missing Inbox row ${id}`);
+        return found;
+    };
+    const waitRow = (id, check, label) => until(() => rowByID(id), check, label);
+    function assertActionNavigation(actionForm, { expectNext = false } = {}) {
+        const options = actionForm.fields[0].options ?? [];
+        const values = options.map((option) => option.value);
+        assert(values.includes("back"), "Action form has no back choice");
+        assert(values.includes("done"), "Action form has no Done choice");
+        if (expectNext) {
+            assert(
+                options.some(
+                    (option) => option.value === "next" || /\bnext\b/i.test(String(option.label ?? "").trim()),
+                ),
+                "Action form has no next choice when another item is available",
+            );
+        }
+    }
+    function assertCompactConfirm(confirm, confirmLabel) {
+        assertInboxForm(confirm, /inbox/i, transcriptSecrets);
+        assert.deepEqual(
+            confirm.fields[0].options.map((option) => option.value),
+            ["confirm", "cancel"],
+        );
+        assert.equal(confirm.fields[0].key, "confirm");
+        const description = String(confirm.fields[0].description ?? "");
+        assert(description.trim().length > 0, "confirmation has no description");
+        assert(description.length <= 320, `confirmation description is not compact: ${description.length}`);
+        assert.doesNotMatch(fieldText(confirm.fields[0]), /\d{4}-\d{2}-\d{2}T|ses_/);
+        const confirmOption = optionFor(confirm, "confirm");
+        const cancelOption = optionFor(confirm, "cancel");
+        assert(confirmOption, "confirmation has no confirm choice");
+        assert(cancelOption, "confirmation has no cancel choice");
+        assert.match(String(confirmOption.label ?? ""), confirmLabel);
+        assert.match(String(cancelOption.label ?? ""), /Cancel/i);
+        assert.notEqual(String(confirmOption.label ?? ""), String(cancelOption.label ?? ""));
+    }
     async function actionFor(id) {
         const selection = await startInbox(subscribed, 5000, "all");
         assert(selection.form);
         assert((await selection.completion).ok);
+        assert.equal(selection.form.fields[0].key, "item");
         const item = selection.form.fields[0];
         assert(item.options.some((o) => o.value === id));
         await api(`${formPath}/${selection.form.id}/reply`, { answer: { item: id } });
@@ -782,7 +848,42 @@ try {
         );
         return action;
     }
+    async function passiveAction(text) {
+        const { form, completion } = await startInbox(subscribed, 5000, text);
+        assert(form, `Expected passive action form for /inbox ${text}`);
+        assert((await completion).ok);
+        assert.equal(form.fields[0].key, "action");
+        return form;
+    }
+    async function submitReversible(actionForm, op, { expectForm = true, filterLabel = "All" } = {}) {
+        const option = optionFor(actionForm, op);
+        assert(option, `Missing ${op} on action form`);
+        await api(`${formPath}/${actionForm.id}/reply`, { answer: { action: op } });
+        if (!expectForm) {
+            await until(
+                () => listForms(subscribed),
+                (fs) => fs.length === 0,
+                `reversible ${op} empty view`,
+            );
+            await wait(300);
+            assert.deepEqual(
+                await listForms(subscribed),
+                [],
+                `Reversible ${op} opened a form for an empty filtered view`,
+            );
+            return undefined;
+        }
+        const [item] = await until(
+            () => listForms(subscribed),
+            (fs) => fs.length === 1 && fs[0].id !== actionForm.id && fs[0].fields[0].key === "item",
+            `reversible ${op} return to item list`,
+        );
+        assert.equal(item.fields[0].key, "item");
+        assert.match(String(item.title ?? ""), new RegExp(`Inbox.*${filterLabel}`, "i"));
+        return item;
+    }
     async function confirmationFor(actionForm, op) {
+        assert(optionFor(actionForm, op), `Missing ${op} on action form`);
         await api(`${formPath}/${actionForm.id}/reply`, { answer: { action: op } });
         const [confirm] = await until(
             () => listForms(subscribed),
@@ -791,57 +892,60 @@ try {
         );
         return confirm;
     }
-    async function mobile(target, op) {
-        const form = await actionFor(target.id);
-        assert(
-            form.fields[0].options.some((o) => o.value === op),
-            `Missing ${op} on mobile`,
+    async function confirmToItemList(actionForm, op, { expectForm = true, filterLabel = "All", confirmLabel } = {}) {
+        assert(optionFor(actionForm, op), `Missing ${op} on action form`);
+        await api(`${formPath}/${actionForm.id}/reply`, { answer: { action: op } });
+        const [confirm] = await until(
+            () => listForms(subscribed),
+            (fs) => fs.length === 1 && fs[0].fields[0].key === "confirm",
+            "item confirmation",
         );
-        const confirm = await confirmationFor(form, op);
-        assertInboxForm(confirm, /inbox/i, transcriptSecrets);
-        assertReadOnlyForm(confirm);
-        assert.equal(confirm.fields[0].key, "confirm");
-        assert.match(confirm.fields[0].description ?? "", /Only this item changes/);
-        assert.doesNotMatch(confirm.fields[0].description ?? "", /\d{4}-\d{2}-\d{2}T|ses_/);
-        const beforeConfirm = await listView(subscribed, { filter: "all" });
-        assert.equal(
-            beforeConfirm.rows.find((r) => r.id === target.id)?.edit,
-            target.edit,
-            "selecting an action changed the item before confirmation",
-        );
+        assertCompactConfirm(confirm, confirmLabel ?? new RegExp(op, "i"));
         assert.deepEqual(
             (await listForms(subscribed)).map((f) => f.id),
             [confirm.id],
             "confirmation reply created an unexpected form",
         );
         await api(`${formPath}/${confirm.id}/reply`, { answer: { confirm: "confirm" } });
-        const [resultForm] = await until(
+        if (!expectForm) {
+            await until(
+                () => listForms(subscribed),
+                (fs) => fs.length === 0,
+                `confirmed ${op} empty view`,
+            );
+            await wait(300);
+            assert.deepEqual(
+                await listForms(subscribed),
+                [],
+                `Confirmed ${op} opened a form for an empty filtered view`,
+            );
+            return undefined;
+        }
+        const [item] = await until(
             () => listForms(subscribed),
-            (fs) => fs.length === 1 && fs[0].fields[0].key === "status",
-            "item result form",
+            (fs) => fs.length === 1 && fs[0].id !== confirm.id && fs[0].fields[0].key === "item",
+            `confirmed ${op} return to item list`,
         );
-        assertInboxForm(resultForm, /inbox/i, transcriptSecrets);
-        assertReadOnlyForm(resultForm);
-        assert.equal(resultForm.title, "Inbox · Updated");
-        const resultText = resultForm.fields[0].description ?? "";
-        assert(resultText.trim().length > 0, "result form has no result text");
-        assert.doesNotMatch(resultText, /\d{4}-\d{2}-\d{2}T|ses_/);
-        assert.match(
-            resultText,
-            /\b(items?|No items left) in (Review|Unread|Open actions|Saved|Archived|Snoozed|All)\b/,
-        );
-        await api(`${formPath}/${resultForm.id}/reply`, { answer: { status: "done" } });
+        assert.equal(item.fields[0].key, "item");
+        assert.match(String(item.title ?? ""), new RegExp(`Inbox.*${filterLabel}`, "i"));
+        return item;
+    }
+    async function mobile(target, op) {
+        const before = await rowByID(target.id);
+        const actionForm = await actionFor(target.id);
+        assert.deepEqual(await rowByID(target.id), before, `selecting before ${op} changed the item`);
+        assertActionNavigation(actionForm);
+        assert(optionFor(actionForm, op), `Missing ${op} on mobile action form`);
+        const itemList = await submitReversible(actionForm, op, { expectForm: true, filterLabel: "All" });
+        const next = await waitRow(target.id, (row) => row.edit === before.edit + 1, `${op} RPC update`);
+        await cancelForm(subscribed, itemList.id);
         await until(
             () => listForms(subscribed),
             (fs) => fs.length === 0,
-            "result dismissal",
+            `${op} returned item list cancellation`,
         );
-        const result = await until(
-            all,
-            (v) => v.rows.some((r) => r.id === target.id && r.edit === target.edit + 1),
-            `mobile ${op} reflected in RPC`,
-        );
-        return result.rows.find((r) => r.id === target.id);
+        assert.deepEqual(await rowByID(target.id), next, `cancelling ${op} returned list wrote to the item`);
+        return next;
     }
     async function desktop(target, op, extra) {
         assert.deepEqual(await mutate(target, op, extra), { applied: true }, op);
@@ -852,15 +956,30 @@ try {
     assert.deepEqual(await mutate(secondRow, "read", { sessionID: unrelated }), { applied: false });
     assert.deepEqual(await mutate(secondRow, "snooze", { until: 1 }), { applied: false });
     assert.deepEqual(await mutate(secondRow, "resolve"), { applied: false });
+    const beforeTrustedOps = await all();
+    const untouchedRow = beforeTrustedOps.rows.find((r) => r.id === row.id);
+    const unreadSecond = beforeTrustedOps.rows.find((r) => r.id === secondRow.id);
+    assert.equal(untouchedRow.unread, true);
+    assert.equal(unreadSecond.unread, true);
+    assert.equal(Object.hasOwn(unreadSecond, "preview"), false, "Metadata-only row still exposed a preview");
+
+    // Direct actions submit without a confirmation and return directly to the item list.
     let b = await mobile(secondRow, "read");
     assert.equal(b.unread, false);
     assert.deepEqual(
         (await listView(subscribed, { filter: "unread" })).rows.map((r) => r.id),
         [row.id],
     );
+    assert.deepEqual(await rowByID(row.id), untouchedRow, "Mobile read touched another reply");
+    const session = (await api(`session/${subscribed}`)).data;
+    assert(Number.isFinite(session.time.idle) && (session.time.viewed ?? 0) < session.time.idle);
+    await api(`session/${subscribed}/view`, { idle: session.time.idle });
+    assert.equal((await api(`session/${subscribed}`)).data.time.viewed, session.time.idle);
+    assert.deepEqual(await rowByID(b.id), b, "Viewing the conversation changed the item");
     const cancelledAction = await actionFor(b.id);
+    assert.deepEqual(await rowByID(b.id), b, "Selecting an already-read item changed it before archive cancel");
     const cancelledConfirm = await confirmationFor(cancelledAction, "archive");
-    assert.equal(cancelledConfirm.fields[0].key, "confirm");
+    assertCompactConfirm(cancelledConfirm, /^Archive$/i);
     await api(`${formPath}/${cancelledConfirm.id}/reply`, { answer: { confirm: "cancel" } });
     await until(
         () => listForms(subscribed),
@@ -875,7 +994,9 @@ try {
     b = await desktop(b, "unread");
     assert.equal(b.unread, true);
     assert.deepEqual(await mutate(secondRow, "read"), { applied: false }, "old read replayed after undo");
-    const obsolete = await actionFor(b.id);
+    const obsolete = await passiveAction("first unread");
+    assert(optionFor(obsolete, "read"), "Passive action form does not allow explicit read on an unread item");
+    assert.deepEqual(await rowByID(b.id), b, "Passive /inbox first changed the item");
     b = await desktop(b, "save");
     assert.equal(b.saved, true);
     await api(`${formPath}/${obsolete.id}/reply`, { answer: { action: "read" } }).catch(() => {});
@@ -883,6 +1004,7 @@ try {
     assert.deepEqual(
         (await all()).rows.find((r) => r.id === b.id),
         b,
+        "Stale action form applied after an external change",
     );
     b = await mobile(b, "unsave");
     assert.equal(b.saved, false);
@@ -894,6 +1016,7 @@ try {
     assert.equal(b.archived, true);
     b = await mobile(b, "restore");
     assert.equal(b.archived, false);
+    assert.equal(b.unread, true, "Passive mobile actions preserved unread");
     const race = await Promise.all([mutate(b, "save"), mutate(b, "read")]);
     assert.equal(race.filter((r) => r.applied).length, 1, "concurrent edits of one snapshot both committed");
     await api(formPath, {
@@ -953,9 +1076,13 @@ try {
     const saved = () => listView(subscribed, { filter: "saved" });
     const beforePage = (await saved()).rows;
     assert.equal(beforePage.length, 21);
+    const newPageReplies = beforePage.filter((item) => item.unread);
+    assert.equal(newPageReplies.length, 19, "Expected new paging replies to be unread before review");
     const pageRequests = await waitRequestsQuiet();
     const pageTranscript = await getMessages(subscribed);
     const selection = await startInbox(subscribed, 5000, "saved");
+    assert(selection.form, "Expected saved selection form");
+    assert.equal(selection.form.fields[0].key, "item");
     assert((await selection.completion).ok);
     async function choose(form, value, key) {
         const field = form.fields[0];
@@ -970,7 +1097,7 @@ try {
         return next;
     }
     const later = await choose(selection.form, "page:next", "item");
-    assert.match(later.fields[0].description, /19–21 of 21/);
+    assert.match(fieldText(later.fields[0]), /19–21 of 21/);
     const earlier = await choose(later, "page:previous", "item");
     assert.deepEqual(
         earlier.fields[0].options.map((o) => o.value),
@@ -979,22 +1106,36 @@ try {
     const target = beforePage.at(-1);
     const itemForm = await choose(earlier, "page:next", "item");
     const action = await choose(itemForm, target.id, "action");
-    const confirmPage = await choose(action, "unsave", "confirm");
+    assertActionNavigation(action);
     assert.deepEqual((await saved()).rows, beforePage);
-    const resultPage = await choose(confirmPage, "confirm", "status");
-    const resumed = await choose(resultPage, "back", "item");
-    assert.equal(resumed.title, "Inbox · Saved");
+    const resumed = await choose(action, "unsave", "item");
+    assert.equal(resumed.title, "Inbox · Saved · 20 items");
     assert.deepEqual(
         resumed.fields[0].options.map((o) => o.value),
         beforePage.slice(0, -1).map((r) => r.id),
     );
+    const afterPage = await waitRow(
+        target.id,
+        (row) => row.saved === false && row.edit === target.edit + 1,
+        "page unsave RPC update",
+    );
     await cancelForm(subscribed, resumed.id);
-    const afterPage = (await all()).rows.find((item) => item.id === target.id);
-    assert.deepEqual(afterPage, { ...target, saved: false, edit: target.edit + 1 });
+    const afterPageRows = (await all()).rows;
+    assert.deepEqual(
+        afterPageRows.find((item) => item.id === target.id),
+        afterPage,
+    );
+    for (const fresh of newPageReplies) {
+        assert.deepEqual(
+            afterPageRows.find((item) => item.id === fresh.id),
+            fresh,
+            "Page review changed an unselected new reply",
+        );
+    }
     assert.equal(await waitRequestsQuiet(), pageRequests);
     assert.deepEqual(await getMessages(subscribed), pageTranscript);
     console.log(
-        "Inbox: 21 saved replies, forward/back, confirmed removal of the last item and return to Saved; no extra inference or transcript changes.",
+        "Inbox: 21 saved replies, forward/back, reversible removal of the last item returning directly to Saved; no extra inference or transcript changes.",
     );
 
     // Phase 7: revoke by updating the isolated server's Inbox policy. Previews disappear and stay gone.
@@ -1105,18 +1246,39 @@ try {
     assertNoLeak(curated, [secret], "Published handoff");
     const baseline = await waitRequestsQuiet();
     const history = await getMessages(subscribed);
-    const closed = await mobile(curated.rows[0], "resolve");
-    assert.equal(closed.resolved, true);
+    const passiveResolve = await passiveAction("first all");
+    assert.deepEqual(
+        await rowByID(curated.rows[0].id),
+        curated.rows[0],
+        "Passive resolution form auto-read the highlight",
+    );
+    assert(optionFor(passiveResolve, "resolve"), "Passive action form has no Resolve follow-up");
+    const resolvedList = await confirmToItemList(passiveResolve, "resolve", {
+        filterLabel: "All",
+        confirmLabel: /^Resolve( follow-up)?$/i,
+    });
+    const closed = await waitRow(
+        curated.rows[0].id,
+        (row) => row.resolved === true && row.edit === curated.rows[0].edit + 1,
+        "resolve RPC update",
+    );
     assert.equal(closed.unread, true);
+    await cancelForm(subscribed, resolvedList.id);
+    await until(
+        () => listForms(subscribed),
+        (fs) => fs.length === 0,
+        "resolved item list cancellation",
+    );
     const reopenedManual = await desktop(closed, "reopen");
     assert.equal(reopenedManual.action, "manual");
     assert.equal(await waitRequestsQuiet(), baseline);
     assert.deepEqual(await getMessages(subscribed), history);
     console.log(
-        "Inbox trusted: mobile manual resolution and RPC reopen kept the item unread and made no inference or transcript changes.",
+        "Inbox trusted: passive native manual resolution returned directly to All with no status, kept the item unread and made no inference or transcript changes.",
     );
     const open = await startInbox(subscribed);
     assert(open.form, "Coordinator should be able to review the highlight");
+    assert.equal(open.form.fields[0].key, "item");
     await api(`session/${unrelated}`, undefined, "DELETE");
     await until(
         () => listView(subscribed),

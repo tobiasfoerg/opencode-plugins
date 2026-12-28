@@ -240,13 +240,8 @@ the start of the draft, then tap Send once if the command hasn't already run.
 For a view such as Saved, type `saved` after the chip before sending.
 **Typing or pasting `/inbox` alone sends a chat message to the agent.**
 
-The native form leads with the reply preview or a clear item label, then the
-verified conversation name and localized relative and absolute time. It
-distinguishes unread/read, manual follow-ups and real decisions, and explicitly
-confirms the exact action before changing the reviewed item. Dismiss or choose
-Cancel to leave it unchanged. Use `/inbox all` to find read, resolved or
-archived items; `/inbox saved`, `/inbox snoozed` and `/inbox archived` narrow
-the list.
+Choose an item and submit to view its actions. **Back** returns to the list.
+**Next** opens the named item on the same page. Browsing is passive.
 
 OpenCode 2.6.7's installed plugin API provides native forms but no
 `RequestReviewView`/Show Review plugin action; internal desktop review actions
@@ -276,9 +271,7 @@ session, message or group IDs.
 `/inbox filter` offers Review, Unread, Open actions, Saved, Archived,
 Snoozed and All. When a view has more than 20 items, choose **Next page** or
 **Previous page** to browse up to 18 items at a time. The range shows where
-you are in that view. From an item or its update result, choose **Back to**
-the same view to continue. Each page loads the current list. Browsing never
-marks anything read. To step one item at a time, use `/inbox first unread`
+you are in that view. Each page loads the current list. To step one item at a time, use `/inbox first unread`
 and `/inbox next unread` (or replace `unread` with another view).
 Forms expire after five minutes.
 Finish genuine requests first, then reopen Inbox.
@@ -292,12 +285,11 @@ permission or form must be settled at its source.
 
 ### Change or undo an item
 
-Use the controls beside an item in Rune, or select an item in `/inbox`, choose
-an action and explicitly confirm it on the next form. Mark read or unread, save or
-unsave, snooze for the configured duration or unsnooze, archive or restore, and resolve or
-reopen a manual follow-up. Confirmations name the action, item time and
-conversation; cancelling leaves state untouched. A result form reports what
-changed and the remaining item count in the current view. Use `/inbox all` to find items that left Review,
+Use the controls beside an item in Rune, or submit an action in `/inbox`.
+Mark read, mark unread, save, unsave, snooze, unsnooze and restore take effect directly.
+Archive, resolve and reopen ask for confirmation. Cancelling leaves that
+action unapplied. The refreshed list shows the result and count, or closes
+when the view is empty. Use `/inbox all` to find items that left Review,
 including read or resolved items. `/inbox saved`, `/inbox snoozed` and
 `/inbox archived` narrow the list. Snooze expiry takes effect at the next refresh.
 

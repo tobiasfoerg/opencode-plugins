@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Plugin } from "@opencode/plugin";
-import { formatLocalTime, formatSnooze, itemCount, sessionLabel } from "./format.ts";
+import { formatLocalTime, formatRelativeTime as compactTime, formatSnooze, itemCount, sessionLabel } from "./format.ts";
 import { extractPreview } from "./preview.ts";
 import type { Change, Filter, Preferences, Query, Review, Row, Subscriptions, View } from "./types.ts";
 
@@ -25,15 +25,17 @@ export type CommandDisplay = {
     relative?: (ms: number, now: number) => string;
 };
 type Shown = { revision: number; edit?: number; hasPreview: boolean };
+type Target = Shown & { id: string; position: number };
 type ReturnPage = { filter: Filter; after?: Boundary };
 type Boundary = { direction: "previous" | "next"; id: string };
 type Draft =
-    | { kind: "status"; page?: ReturnPage }
+    | { kind: "status" }
     | { kind: "filter" }
-    | { kind: "select"; filter?: Filter; options: Map<string, Shown>; links: Map<string, Boundary>; page?: ReturnPage }
+    | { kind: "select"; filter: Filter; options: Map<string, Target>; links: Map<string, Boundary>; page: ReturnPage }
     | {
           kind: "action";
-          page?: ReturnPage;
+          page: ReturnPage;
+          remaining: Target[];
           hasPreview: boolean;
           filter?: Filter;
           itemID: string;
@@ -45,7 +47,7 @@ type Draft =
       }
     | {
           kind: "confirm";
-          page?: ReturnPage;
+          page: ReturnPage;
           hasPreview: boolean;
           filter?: Filter;
           itemID: string;
@@ -156,7 +158,7 @@ function parseFilter(value: string): Filter {
 }
 
 function validEdit(value: unknown): value is number {
-    return typeof value === "number" && Number.isInteger(value) && value >= 0;
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
 }
 
 function parsePreferences(value: unknown): Preferences | undefined {
@@ -200,32 +202,20 @@ function viewQuery(sessionID: string, filter?: Filter): Query {
 
 function actionControls(row: Row, snoozeMinutes: number): Array<{ op: ActionOp; label: string; description?: string }> {
     const controls: Array<{ op: ActionOp; label: string; description?: string }> = [
-        row.unread
-            ? {
-                  op: "read",
-                  label: "Mark read",
-                  description: "Acknowledge the revision shown. You can mark it unread again later.",
-              }
-            : { op: "unread", label: "Mark unread", description: "Show it as unread again." },
-        row.saved
-            ? { op: "unsave", label: "Unsave", description: "Remove it from Saved." }
-            : { op: "save", label: "Save", description: "Keep it in Saved without marking it read." },
+        row.unread ? { op: "read", label: "Mark read" } : { op: "unread", label: "Mark unread" },
+        row.saved ? { op: "unsave", label: "Unsave" } : { op: "save", label: "Save" },
         typeof row.snooze === "number" && row.snooze > 0
-            ? { op: "unsnooze", label: "Unsnooze", description: "Bring it back into Review now." }
-            : {
-                  op: "snooze",
-                  label: `Snooze for ${formatSnooze(snoozeMinutes)}`,
-                  description: `Hide it from Review for ${formatSnooze(snoozeMinutes)}.`,
-              },
+            ? { op: "unsnooze", label: "Unsnooze" }
+            : { op: "snooze", label: `Snooze for ${formatSnooze(snoozeMinutes)}` },
         row.archived
-            ? { op: "restore", label: "Restore from archive", description: "Move it back out of Archived." }
-            : { op: "archive", label: "Archive", description: "Hide it from Review without deleting the reply." },
+            ? { op: "restore", label: "Restore from archive" }
+            : { op: "archive", label: "Archive", description: "Hide this item from Review." },
     ];
     if (row.action === "manual") {
         controls.push({
             op: "resolve",
             label: "Resolve follow-up",
-            description: "Close this manual follow-up without marking it read.",
+            description: "Close this manual follow-up.",
         });
     }
     if (row.resolved === true && !row.action) {
@@ -279,10 +269,6 @@ function stillShown(row: Row, shown: Shown) {
     return row.revision === shown.revision && row.edit === shown.edit && (!shown.hasPreview || !!rowPreview(row));
 }
 
-function hasSourceLink(row: Row): boolean {
-    return typeof row.message === "string" && row.message.trim().length > 0;
-}
-
 /**
  * Friendly conversation context for visible rows. Duplicate authoritative names
  * get a neutral ordinal so distinct conversations stay distinguishable without
@@ -332,31 +318,6 @@ function contextFor(
     return sessionLabel(names, source, currentID);
 }
 
-function actionName(op: ActionOp): string {
-    switch (op) {
-        case "read":
-            return "Mark read";
-        case "unread":
-            return "Mark unread";
-        case "resolve":
-            return "Resolve follow-up";
-        case "reopen":
-            return "Reopen follow-up";
-        case "save":
-            return "Save";
-        case "unsave":
-            return "Unsave";
-        case "archive":
-            return "Archive";
-        case "restore":
-            return "Restore from archive";
-        case "snooze":
-            return "Snooze";
-        case "unsnooze":
-            return "Unsnooze";
-    }
-}
-
 function actionDone(op: ActionOp): string {
     switch (op) {
         case "read":
@@ -382,18 +343,13 @@ function actionDone(op: ActionOp): string {
     }
 }
 
-function choiceField(key: string, title: string, description: string, options: ChoiceOption[]): FormField {
-    return { key, type: "string", required: true, title, description, options };
-}
-
-function finishOptions(page?: ReturnPage): ChoiceOption[] {
-    const options = [{ value: "done", label: "Done" }];
-    if (page) options.unshift({ value: "back", label: `Back to ${FILTER_LABELS[page.filter]}` });
-    return options;
+function choiceField(key: string, description: string, options: ChoiceOption[]): FormField {
+    // The iOS dock shows a non-question field's title *instead of* its description.
+    return { key, type: "string", required: true, description, options };
 }
 
 function answerString(answer: unknown, key: string): string | undefined {
-    if (!isRecord(answer)) return undefined;
+    if (!isRecord(answer) || !Object.hasOwn(answer, key) || Object.keys(answer).length !== 1) return undefined;
     const value = answer[key];
     return typeof value === "string" ? value : undefined;
 }
@@ -554,6 +510,17 @@ export async function registerCommands(
         }
         const row = view.rows.find((row) => row.id === entry.itemID);
         if (!row || row.revision !== entry.revision || (entry.hasPreview && !rowPreview(row))) return false;
+        if (
+            entry.kind === "action" &&
+            entry.remaining.length &&
+            !view.rows.some((r) => r.id === entry.remaining[0].id)
+        ) {
+            // A filtered-out neighbour must not strand Mark unread. Withdraw
+            // the form if its Next label names a source that is no longer visible.
+            if (entry.filter === "all") return false;
+            const all = await review.list({ sessionID, filter: "all" }).catch(() => undefined);
+            if (!all?.enabled || all.unavailable || !all.rows.some((r) => r.id === entry.remaining[0].id)) return false;
+        }
         if (entry.kind === "action" && !entry.writable) return true;
         return view.writable === true && row.edit === entry.edit;
     }
@@ -658,32 +625,40 @@ export async function registerCommands(
         };
     }
 
+    function target(row: Row, position: number): Target {
+        return {
+            id: row.id,
+            position,
+            revision: row.revision,
+            edit: row.edit,
+            hasPreview: !!rowPreview(row),
+        };
+    }
+
     function selectionOptions(
         sessionID: string,
         rows: Row[],
         start: number,
         end: number,
+        writable: boolean,
         names?: Record<string, string>,
     ) {
         const options: ChoiceOption[] = [];
-        const allowed = new Map<string, Shown>();
+        const allowed = new Map<string, Target>();
         const links = new Map<string, Boundary>();
         const current = clock();
         const contexts = contextLabels(rows, names, sessionID);
         for (const row of rows.slice(start, end)) {
-            const preview = rowPreview(row);
-            const kind = primaryName(row);
-            const state = stateName(row);
-            const parts = [preview ? `${preview} · ${kind}` : kind];
-            if (state) parts.push(state);
-            if (hasSourceLink(row)) parts.push("Linked source message");
-            parts.push(contexts.get(row.source) ?? sessionLabel(names, row.source, sessionID));
-            parts.push(time(row.at, current));
+            const shown = target(row, start + options.length + 1);
+            const context = contexts.get(row.source) ?? sessionLabel(names, row.source, sessionID);
+            const state = writable && !validEdit(row.edit) ? `${stateName(row)} · Read-only` : stateName(row);
+            const when = customTime ? customTime(row.at) : compactTime(row.at, current, locale, timeZone);
             options.push({
                 value: row.id,
-                label: `${start + options.length + 1}. ${parts.join(" · ")}`,
+                label: `${shown.position}. ${rowTitle(row)}`,
+                description: `${state} · ${context} · ${when}`,
             });
-            allowed.set(row.id, { revision: row.revision, edit: row.edit, hasPreview: !!preview });
+            allowed.set(row.id, shown);
         }
         function link(direction: Boundary["direction"], id: string, label: string) {
             let value = `page:${direction}`;
@@ -699,8 +674,7 @@ export async function registerCommands(
     async function openFilterForm(sessionID: string, replaceOwn: boolean): Promise<boolean> {
         const field = choiceField(
             "filter",
-            "Choose an Inbox view",
-            "Choose which items to review. Nothing is marked read.",
+            "Choose a view",
             FILTERS.map((value) => ({ value, label: FILTER_LABELS[value] })),
         );
         return openForm(sessionID, "Inbox · Filter", field, { kind: "filter" }, replaceOwn);
@@ -708,12 +682,12 @@ export async function registerCommands(
 
     // A thrown command error becomes HTTP 500 on mobile. Show expected states
     // in a standalone form with no action binding or transcript delivery.
-    function status(sessionID: string, title: string, description: string, replaceOwn = true, page?: ReturnPage) {
+    function status(sessionID: string, title: string, description: string, replaceOwn = true) {
         return openForm(
             sessionID,
             title,
-            choiceField("status", "Inbox", description, finishOptions(page)),
-            { kind: "status", page },
+            choiceField("status", description, [{ value: "done", label: "Done" }]),
+            { kind: "status" },
             replaceOwn,
         );
     }
@@ -725,33 +699,25 @@ export async function registerCommands(
         const subscribed = state.subscriptions?.sessions.includes(sessionID) ?? state.enabled;
         if (subscribed === enabling)
             return enabling
-                ? status(
-                      sessionID,
-                      "Inbox is already enabled.",
-                      "No subscription changes were made. Use /inbox to review new items or /inbox all to see every item.",
-                      replaceOwn,
-                  )
-                : status(sessionID, "Inbox is already disabled.", "No subscription changes were made.", replaceOwn);
+                ? status(sessionID, "Inbox is already enabled.", "Use /inbox to review new items.", replaceOwn)
+                : status(sessionID, "Inbox is already disabled.", "Collection is off here.", replaceOwn);
         if (!state.writable || !state.subscriptions || typeof review.subscription !== "function") {
             return status(
                 sessionID,
                 "Inbox subscriptions are managed by the server.",
-                enabling
-                    ? `${DISABLED} No subscription changes were made.`
-                    : "Inbox remains enabled. No subscription changes were made. Use /inbox to review items.",
+                enabling ? DISABLED : "Inbox remains enabled.",
                 replaceOwn,
             );
         }
         const where = sessionLabel(state.names, sessionID, sessionID);
         const field = choiceField(
             "confirm",
-            "Confirm subscription change",
             enabling
-                ? `Enable catch-up for ${where}? Nothing has changed yet. Submitting enables collection of new replies from this conversation in Inbox; selecting Cancel or dismissing this form leaves subscriptions unchanged.`
-                : `Disable catch-up and remove collected replies for ${where} from Inbox? Nothing has changed yet. Submitting disables collection and removes collected replies from Inbox; the original conversation stays intact. Selecting Cancel or dismissing this form leaves subscriptions unchanged.`,
+                ? `Enable catch-up for ${where}? Inbox will collect new replies from this conversation.`
+                : `Stop collecting replies from ${where} and remove them from Inbox? The original conversation stays intact.`,
             [
-                { value: op, label: enabling ? "Submit: Enable catch-up" : "Submit: Disable catch-up" },
-                { value: "cancel", label: "Cancel — leave unchanged" },
+                { value: op, label: enabling ? "Enable catch-up" : "Disable and remove replies" },
+                { value: "cancel", label: "Cancel" },
             ],
         );
         return openForm(
@@ -768,31 +734,35 @@ export async function registerCommands(
         filter: Filter | undefined,
         replaceOwn: boolean,
         position?: Boundary,
+        feedback?: string,
     ): Promise<boolean> {
-        const { enabled, rows, gap, preferences, names, snapshot } = await fetchView(sessionID, filter, false);
+        const { enabled, rows, gap, preferences, names, snapshot, writable } = await fetchView(
+            sessionID,
+            filter,
+            false,
+        );
         if (disposed || signal.aborted) return false;
-        if (!enabled) return status(sessionID, DISABLED, "No changes were made.", replaceOwn);
+        // Returning from detail with nothing left needs no Done-only form.
+        if (feedback !== undefined && enabled && !rows.length) return false;
+        if (!enabled) return status(sessionID, DISABLED, "Collection is off here.", replaceOwn);
         if (!rows.length)
             return status(
                 sessionID,
                 EMPTY,
-                gap
-                    ? "No changes were made. Capture may be incomplete."
-                    : "No changes were made. New replies appear after they finish. Earlier replies are not imported.",
+                gap ? "Capture may be incomplete." : "Use /inbox all to check other views.",
                 replaceOwn,
             );
         const shownFilter = filter ?? preferences?.defaultFilter ?? "review";
         let start = 0;
         let end = rows.length;
-        let description = "Select one item to review. Nothing changes until you choose an action and confirm it.";
-        if (gap) description += " Capture may be incomplete.";
+        let detail = gap ? " Capture may be incomplete." : "";
         if (rows.length > INBOX_MAX_OPTIONS) {
             // Navigate relative to an item the user actually saw. New arrivals
             // above it must not push an unseen row past the page boundary.
             if (position) {
                 const index = rows.findIndex((row) => row.id === position.id);
                 if (index < 0 || (position.direction === "next" ? index === rows.length - 1 : index === 0)) {
-                    description += " The list changed. Showing the first page.";
+                    detail += " List changed. First page.";
                 } else if (position.direction === "previous") {
                     end = index;
                     start = Math.max(0, end - PAGE_SIZE);
@@ -801,35 +771,38 @@ export async function registerCommands(
                 }
             }
             end = Math.min(end, start + PAGE_SIZE);
-            description += ` Showing ${start + 1}–${end} of ${rows.length}.`;
+            detail += ` ${start + 1}–${end} of ${rows.length}.`;
         }
-        const { options, allowed, links } = selectionOptions(sessionID, rows, start, end, names);
-        const page: ReturnPage | undefined = links.size
-            ? { filter: shownFilter, after: start ? { direction: "next", id: rows[start - 1].id } : undefined }
-            : undefined;
-        const field = choiceField("item", "Choose an item", description, options);
+        const { options, allowed, links } = selectionOptions(sessionID, rows, start, end, writable, names);
+        const page: ReturnPage = {
+            filter: shownFilter,
+            after: start ? { direction: "next", id: rows[start - 1].id } : undefined,
+        };
+        const prompt =
+            writable && review.change && [...allowed.values()].some((t) => validEdit(t.edit))
+                ? "Open an item."
+                : "Read-only.";
+        const field = choiceField("item", `${feedback ? `${feedback} ` : ""}${prompt}${detail}`, options);
         return openForm(
             sessionID,
-            `Inbox · ${FILTER_LABELS[shownFilter]}`,
+            `Inbox · ${FILTER_LABELS[shownFilter]} · ${itemCount(rows.length)}`,
             field,
-            { kind: "select", filter: page?.filter ?? filter, options: allowed, links, page },
+            { kind: "select", filter: shownFilter, options: allowed, links, page },
             replaceOwn,
             snapshot,
         );
     }
 
     async function openActionForm(
-        snapshot: number,
+        view: Awaited<ReturnType<typeof fetchView>>,
         sessionID: string,
         filter: Filter | undefined,
         row: Row,
-        rows: readonly Row[],
-        viewWritable: boolean,
-        preferences: Preferences | undefined,
-        names: Record<string, string> | undefined,
         replaceOwn: boolean,
-        page?: ReturnPage,
+        page: ReturnPage,
+        remaining: Target[],
     ): Promise<boolean> {
+        const { rows, writable: viewWritable, preferences, names, snapshot, gap } = view;
         const edit = validEdit(row.edit) ? row.edit : undefined;
         const snoozeMinutes = snoozeMinutesOf(preferences);
         const writable = viewWritable && edit !== undefined && typeof review.change === "function";
@@ -838,27 +811,32 @@ export async function registerCommands(
         if (writable) {
             for (const control of actionControls(row, snoozeMinutes)) {
                 allowed.add(control.op);
-                options.push({ value: control.op, label: control.label, description: control.description });
+                options.push({ value: control.op, label: control.label });
             }
         }
-        options.push(...finishOptions(page));
-
-        const headline = rowTitle(row);
-        let description: string;
-        if (row.action === "permission" || row.action === "form") {
-            description = `Item: ${headline}. This is a real request. Answer it in its source conversation.${writable ? " You can still mark it read or save it here. Nothing changes until you confirm." : ""}`;
-        } else if (row.action === "manual") {
-            description = `Item: ${headline}. Resolving a manual follow-up does not mark it read.`;
-            if (writable) description += " Choose an action; nothing changes until you confirm.";
+        const navigation: ChoiceOption[] = [{ value: "back", label: `Back to ${FILTER_LABELS[page.filter]}` }];
+        const next = remaining[0];
+        const following = next && rows.find((r) => r.id === next.id);
+        if (following && stillShown(following, next)) {
+            navigation.push({
+                value: "next",
+                label: `Next · ${next.position}. ${primaryName(following)}`,
+                description: `${contextFor(rows, names, sessionID, following.source)} · ${time(following.at)}`,
+            });
         } else {
-            description = `Item: ${headline}. Choose what to do with this item. Nothing changes until you confirm.`;
+            remaining = [];
         }
-        if (hasSourceLink(row)) description += " Linked to a source message.";
-        const context = contextFor(rows, names, sessionID, row.source);
-        description += ` From ${context}, received ${time(row.at)}.`;
-        if (!writable) description += " Inbox is read-only here; no changes can be made.";
+        options.splice(writable ? 1 : 0, 0, ...navigation);
+        options.push({ value: "done", label: "Done" });
 
-        const field = choiceField("action", "Choose an action", description, options);
+        const context = contextFor(rows, names, sessionID, row.source);
+        let description = `${rowPreview(row) ? `${rowTitle(row)}\n` : ""}${context} · ${time(row.at)}`;
+        if (row.action === "permission" || row.action === "form")
+            description += "\nAnswer this request in its source conversation.";
+        if (!writable) description += "\nInbox is read-only here.";
+        if (gap) description += "\nCapture may be incomplete.";
+
+        const field = choiceField("action", description, options);
         return openForm(
             sessionID,
             `Inbox · ${primaryName(row)}`,
@@ -866,6 +844,7 @@ export async function registerCommands(
             {
                 kind: "action",
                 page,
+                remaining,
                 hasPreview: !!rowPreview(row),
                 filter,
                 itemID: row.id,
@@ -890,19 +869,19 @@ export async function registerCommands(
         action: ActionOp,
         names: Record<string, string> | undefined,
         replaceOwn: boolean,
-        page?: ReturnPage,
+        page: ReturnPage,
     ): Promise<boolean> {
         if (!validEdit(row.edit)) return false;
         const control = actionControls(row, snoozeMinutes).find((candidate) => candidate.op === action);
-        const label = actionName(action);
+        if (!control) return false;
+        const label = control.label;
         const requestNote =
             row.action === "permission" || row.action === "form" ? " This does not answer the request." : "";
         const context = contextFor(rows, names, sessionID, row.source);
-        const linkNote = hasSourceLink(row) ? " Linked to a source message." : "";
-        const description = `Item: ${rowTitle(row)}. ${label}? ${control?.description ?? "This changes only this item."}${requestNote}${linkNote} Only this item changes; you can undo it later. Nothing has changed yet: submit to apply this action, or select Cancel or dismiss this form to leave the item unchanged. This applies only to the version you reviewed; if the item changed before you submit, nothing is applied. From ${context}, received ${time(row.at)}.`;
-        const field = choiceField("confirm", "Confirm action", description, [
-            { value: "confirm", label: `Submit: ${label}` },
-            { value: "cancel", label: "Cancel — leave unchanged" },
+        const description = `${rowTitle(row)} · ${context} · ${time(row.at)}\n${control?.description ?? ""}${requestNote}`;
+        const field = choiceField("confirm", description, [
+            { value: "confirm", label },
+            { value: "cancel", label: "Cancel" },
         ]);
         return openForm(
             sessionID,
@@ -924,46 +903,14 @@ export async function registerCommands(
         );
     }
 
-    async function showResult(
-        sessionID: string,
-        filter: Filter | undefined,
-        action: ActionOp,
-        until: number | undefined,
-        replaceOwn: boolean,
-        page?: ReturnPage,
-    ) {
-        let message = actionDone(action);
-        if (action === "snooze" && until !== undefined) message += ` Until ${time(until)}.`;
-        let counted = false;
-        try {
-            const after = await fetchView(sessionID, filter);
-            if (!disposed && !signal.aborted && after.enabled) {
-                const shown = filter ?? after.preferences?.defaultFilter ?? "review";
-                const count = after.rows.length;
-                const label = FILTER_LABELS[shown];
-                message += count === 0 ? ` No items left in ${label}.` : ` ${itemCount(count)} in ${label}.`;
-                counted = true;
-            }
-        } catch {
-            // The change was saved; counts are a convenience only.
-        }
-        if (!counted) message += " Reopen /inbox to see the updated list.";
-        if (disposed || signal.aborted) return;
-        await status(sessionID, "Inbox · Updated", message, replaceOwn, page);
-    }
-
     function validEntry(entry: Descriptor): boolean {
         return !disposed && !signal.aborted && Date.now() < entry.expiresAt;
     }
 
     async function handleReply(entry: Descriptor, answer: unknown) {
         if (!validEntry(entry)) return;
-        if (
-            (entry.kind === "action" || entry.kind === "status") &&
-            entry.page &&
-            answerString(answer, entry.kind) === "back"
-        ) {
-            await openSelection(entry.sessionID, entry.page.filter, false, entry.page.after);
+        if (entry.kind === "action" && answerString(answer, "action") === "back") {
+            await openSelection(entry.sessionID, entry.page.filter, false, entry.page.after, "");
             return;
         }
         if (entry.kind === "status") return;
@@ -1016,47 +963,52 @@ export async function registerCommands(
             return;
         }
 
-        if (entry.kind === "select") {
-            const itemID = answerString(answer, "item");
-            const link = itemID && entry.links.get(itemID);
+        if (entry.kind === "select" || (entry.kind === "action" && answerString(answer, "action") === "next")) {
+            const itemID = entry.kind === "select" ? answerString(answer, "item") : entry.remaining[0]?.id;
+            if (!itemID) return;
+            const link = entry.kind === "select" && entry.links.get(itemID);
             if (link) {
                 await openSelection(entry.sessionID, entry.filter, false, link);
                 return;
             }
-            const shown = itemID && entry.options.get(itemID);
-            if (!shown) return;
-            const { rows, writable, preferences, names, snapshot } = await fetchView(entry.sessionID, entry.filter);
+            // Follow only the submitted page's original order. Reading can
+            // reorder All or remove a row; arrivals must never inherit Next.
+            const targets = entry.kind === "select" ? [...entry.options.values()] : entry.remaining;
+            const index = targets.findIndex((target) => target.id === itemID);
+            if (index < 0) return;
+            const shown = targets[index];
+            const view = await fetchView(entry.sessionID, entry.page.filter);
             if (!validEntry(entry)) return;
-            const row = rows.find((candidate) => candidate.id === itemID);
+            const row = view.rows.find((candidate) => candidate.id === itemID);
             if (!row || !stillShown(row, shown)) return;
             await openActionForm(
-                snapshot,
+                view,
                 entry.sessionID,
-                entry.filter,
+                entry.page.filter,
                 row,
-                rows,
-                writable,
-                preferences,
-                names,
                 false,
                 entry.page,
+                targets.slice(index + 1),
             );
             return;
         }
 
-        if (entry.kind === "action") {
-            const requested = answerString(answer, "action");
-            const action = [...entry.allowed].find((op) => op === requested);
-            if (!action || !entry.writable) return;
-            if (!validEntry(entry)) return;
-            const { rows, writable: viewWritable, names, snapshot } = await fetchView(entry.sessionID, entry.filter);
-            const row = rows.find((candidate) => candidate.id === entry.itemID);
-            if (!row) return;
-            if (!validEdit(row.edit) || row.edit !== entry.edit) return;
-            if (!stillShown(row, entry)) return;
-            if (!viewWritable || !actionControls(row, entry.snoozeMinutes).some((control) => control.op === action))
-                return;
-            if (!validEntry(entry)) return;
+        const action =
+            entry.kind === "action"
+                ? entry.writable && [...entry.allowed].find((op) => op === answerString(answer, "action"))
+                : answerString(answer, "confirm") === "confirm" && entry.action;
+        if (!action || !validEntry(entry)) return;
+        const apply = review.change;
+        if (typeof apply !== "function") return;
+
+        const { rows, writable: viewWritable, names, snapshot } = await fetchView(entry.sessionID, entry.filter);
+        const row = rows.find((candidate) => candidate.id === entry.itemID);
+        if (!row) return;
+        if (!validEdit(row.edit) || row.edit !== entry.edit) return;
+        if (!stillShown(row, entry)) return;
+        if (!viewWritable || !actionControls(row, entry.snoozeMinutes).some((control) => control.op === action)) return;
+        if (!validEntry(entry)) return;
+        if (entry.kind === "action" && (action === "archive" || action === "resolve" || action === "reopen")) {
             await openConfirmForm(
                 snapshot,
                 entry.sessionID,
@@ -1071,22 +1023,6 @@ export async function registerCommands(
             );
             return;
         }
-
-        if (entry.kind !== "confirm") return;
-        const confirm = answerString(answer, "confirm");
-        if (confirm !== "confirm") return;
-        if (!validEntry(entry)) return;
-        const action = entry.action;
-        const apply = review.change;
-        if (typeof apply !== "function") return;
-
-        const { rows, writable: viewWritable } = await fetchView(entry.sessionID, entry.filter);
-        const row = rows.find((candidate) => candidate.id === entry.itemID);
-        if (!row) return;
-        if (!validEdit(row.edit) || row.edit !== entry.edit) return;
-        if (!stillShown(row, entry)) return;
-        if (!viewWritable || !actionControls(row, entry.snoozeMinutes).some((control) => control.op === action)) return;
-        if (!validEntry(entry)) return;
 
         const change: Change = {
             id: entry.itemID,
@@ -1118,7 +1054,8 @@ export async function registerCommands(
                 );
             return;
         }
-        await showResult(entry.sessionID, entry.filter, action, until, false, entry.page);
+        const feedback = actionDone(action) + (until === undefined ? "" : ` Until ${time(until)}.`);
+        await openSelection(entry.sessionID, entry.page.filter, false, entry.page.after, feedback);
     }
 
     async function onReply(id: string, sessionID: string, answer: unknown) {
@@ -1229,11 +1166,8 @@ export async function registerCommands(
                     await openSelection(sessionID, filter, true);
                     return;
                 }
-                const { enabled, rows, writable, preferences, names, snapshot } = await fetchView(
-                    sessionID,
-                    filter,
-                    false,
-                );
+                const view = await fetchView(sessionID, filter, false);
+                const { enabled, rows, preferences } = view;
                 if (!enabled || !rows.length) {
                     await status(
                         sessionID,
@@ -1254,15 +1188,13 @@ export async function registerCommands(
                 const row = rows[index];
                 if (!row) return;
                 const opened = await openActionForm(
-                    snapshot,
+                    view,
                     sessionID,
                     filter,
                     row,
-                    rows,
-                    writable,
-                    preferences,
-                    names,
                     true,
+                    { filter: filter ?? preferences?.defaultFilter ?? "review" },
+                    rows.slice(index + 1, index + PAGE_SIZE).map((next, offset) => target(next, index + offset + 2)),
                 );
                 if (!opened) throw new InboxError(disposed || signal.aborted ? UNAVAILABLE : BUSY);
                 cursors.set(key, row.id);

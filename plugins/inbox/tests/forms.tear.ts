@@ -3,9 +3,9 @@ import type { Plugin } from "@opencode/plugin";
 import { registerCommands } from "../src/lib/command.ts";
 import type { Change, Row } from "../src/lib/types.ts";
 
-type Stage = "item" | "action" | "confirm" | "status";
+type Stage = "item" | "action" | "confirm";
 type Form = { id: string; fields: [{ key: Stage }] };
-type Action = { op: "open" | "advance" | "cancel" | "replay" | "revise" | "optOut" | "edit" };
+type Action = { op: "open" | "advance" | "archive" | "cancel" | "replay" | "revise" | "optOut" | "edit" };
 type Snapshot = { stage: Stage | null; excerpt: boolean; changes: Change[] };
 type State = Snapshot & { revision: number; edit: number; previews: boolean; unread: boolean };
 const sessionID = "synthetic";
@@ -18,6 +18,7 @@ async function open() {
     const changes: Change[] = [];
     const forms = new Map<string, Form>();
     let lastID = "";
+    let lastAnswer: Record<string, string> = {};
     let execute!: (input: { sessionID: string; prompt: { text: string } }) => Promise<void>;
     const ctx = {
         command: {
@@ -64,7 +65,8 @@ async function open() {
             change: async (_, change) => {
                 changes.push(change);
                 row.edit = row.edit! + 1;
-                row.unread = change.op === "unread";
+                if (change.op === "archive") row.archived = true;
+                else row.unread = change.op === "unread";
                 return true;
             },
         },
@@ -81,24 +83,35 @@ async function open() {
         async act({ op }: Action) {
             if (op === "open") return execute({ sessionID, prompt: { text: "all" } });
             if (op === "revise" || op === "optOut" || op === "edit") {
-                if (op === "revise") row.revision++;
+                if (op === "revise") {
+                    row.revision++;
+                    row.unread = true;
+                }
                 if (op === "edit") row.edit = row.edit! + 1;
                 if (op === "optOut") delete row.preview;
                 return invalidate();
             }
             const form = current();
             const id = op === "replay" ? lastID : form.id;
-            const key = op === "replay" ? "confirm" : form.fields[0].key;
-            const answers = {
-                item: row.id,
-                action: row.unread ? "read" : "unread",
-                confirm: "confirm",
-                status: "done",
-            };
+            if (op !== "replay") {
+                const key = form.fields[0].key;
+                lastAnswer = {
+                    [key]:
+                        key === "item"
+                            ? row.id
+                            : key === "confirm"
+                              ? "confirm"
+                              : op === "archive"
+                                ? "archive"
+                                : row.unread
+                                  ? "read"
+                                  : "unread",
+                };
+            }
             const type = op === "cancel" ? "form.cancelled" : "form.replied";
             forms.delete(id);
             lastID = id;
-            await writer.write({ type, data: { sessionID, id, answer: { [key]: answers[key] } } });
+            await writer.write({ type, data: { sessionID, id, answer: lastAnswer } });
             // The watcher reads its next event only after processing the reply.
             await writer.write({ type: "barrier", data: {} });
         },
@@ -134,6 +147,8 @@ export default test<Action, State, { server: typeof server }>({
     choices(w) {
         const actions = [choice<Action>({ op: "open" }, w.state.stage ? 1 : 6), choice<Action>({ op: "replay" })];
         if (w.state.stage) actions.push(choice<Action>({ op: "advance" }, 8), choice<Action>({ op: "cancel" }));
+        if (w.state.stage === "action" && !w.state.changes.some((c) => c.op === "archive"))
+            actions.push(choice<Action>({ op: "archive" }, 3));
         if (w.state.previews) actions.push(choice<Action>({ op: "optOut" }));
         return [...actions, choice<Action>({ op: "revise" }), choice<Action>({ op: "edit" })];
     },
@@ -142,32 +157,42 @@ export default test<Action, State, { server: typeof server }>({
         const { op } = action;
         if (op === "open") state.stage = "item";
         if (op === "cancel") state.stage = null;
+        if (op === "archive") state.stage = "confirm";
         if (op === "advance" && state.stage) {
-            if (state.stage === "confirm") {
+            if (state.stage === "action") {
+                const change = state.unread ? "read" : "unread";
                 state.changes.push({
                     id: "i1",
                     revision: state.revision,
                     edit: state.edit++,
-                    op: state.unread ? "read" : "unread",
+                    op: change,
                 });
-                state.unread = !state.unread;
+                state.unread = change === "unread";
+            } else if (state.stage === "confirm") {
+                state.changes.push({
+                    id: "i1",
+                    revision: state.revision,
+                    edit: state.edit++,
+                    op: "archive",
+                });
             }
-            state.stage = ({ item: "action", action: "confirm", confirm: "status", status: null } as const)[
-                state.stage
-            ];
+            state.stage = state.stage === "item" ? "action" : "item";
         }
         if (op === "revise" || op === "edit" || op === "optOut") {
-            if (op === "revise") state.revision++;
+            if (op === "revise") {
+                state.revision++;
+                state.unread = true;
+            }
             if (op === "edit") state.edit++;
             if (op === "optOut") state.previews = false;
-            if (state.stage !== "status") state.stage = null;
+            state.stage = null;
         }
-        state.excerpt = state.previews && state.stage !== null && state.stage !== "status";
+        state.excerpt = state.previews && state.stage !== null;
         w.hosts.server.send(action);
     },
     check(w) {
         const { stage, excerpt, changes } = w.state;
-        expect(w.snapshots.server, "only-current-confirmation-writes").toEqual({
+        expect(w.snapshots.server, "only-submitted-items-and-authorized-actions-write").toEqual({
             stage,
             excerpt,
             changes: [...changes],
