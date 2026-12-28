@@ -164,11 +164,13 @@ export type MockViewEntry = {
 
 export type MockState = {
     server: string;
+    screen?: { kind: string; sessionId?: string; server?: string; directory?: string };
     routed?: MockSession;
     routerError?: Error;
     anchor: string | null;
     turns: Record<string, MockViewEntry[]>;
     scrollResult?: boolean | ((sessionId: string, messageId: string, options?: { highlight?: boolean }) => boolean);
+    pendingScroll?: boolean;
     scrollCalls: ScrollCall[];
     tabResult?: string | null;
     tabError?: Error;
@@ -231,6 +233,7 @@ export type MockWindowHost = {
     emitChanged: (options?: { server?: string; type?: string; data?: unknown }) => void;
     emitConnected: (up: boolean) => void;
     emitRouted: (session?: MockSession) => void;
+    emitScreen: (screen: MockState["screen"]) => void;
     emitServersChanged: () => void;
     emitTimelineAnchor: (messageId?: string | null) => void;
     emitTimelineChanged: () => void;
@@ -297,6 +300,7 @@ export function createWindowHost(
     const commands: Record<string, MockCommand> = {};
     const signals: MockSignal[] = [];
     const routedChanged = signal<[MockSession | undefined]>();
+    const routeChanged = signal<[NonNullable<MockState["screen"]>]>();
     const serversChanged = signal();
     const serverConnected = signal<[boolean]>();
     const timelineChanged = signal();
@@ -345,7 +349,15 @@ export function createWindowHost(
         },
     };
 
+    const route = () =>
+        state.screen ?? {
+            kind: state.routed ? "session" : "home",
+            sessionId: state.routed?.id,
+            directory: state.routed?.directory,
+            server: state.routed?.serverId === "local" ? "sidecar" : (state.routed?.serverId ?? state.server),
+        };
     const services = {
+        App: { Route: route, RouteChanged: routeChanged },
         Store: store,
         Servers: {
             Current: () => state.server,
@@ -441,7 +453,7 @@ export function createWindowHost(
                     typeof state.scrollResult === "function"
                         ? state.scrollResult(sessionId, messageId, options)
                         : (state.scrollResult ?? true);
-                if (result) {
+                if (result && !state.pendingScroll) {
                     state.anchor = messageId;
                     timelineAnchorChanged.Fire(messageId);
                 }
@@ -529,6 +541,9 @@ export function createWindowHost(
             state.settingsPages[spec.id] = spec;
         },
         AddSlot(spec: MockSlot) {
+            assert.equal(spec.at, "sidebar.section");
+            assert.equal(spec.id, "sidebar");
+            assert.equal(slots.size, 0);
             slots.set(`${spec.at}:${spec.id}`, spec);
         },
         AddCommand(spec: MockCommand) {
@@ -571,7 +586,7 @@ export function createWindowHost(
     }
 
     function renderSlot(id = "sidebar"): MockNode | null {
-        return slot(id).render(mockView, { server: state.server, directory: state.routed?.directory });
+        return slot(id).render(mockView, { server: route().server, directory: route().directory });
     }
 
     function props(overrides: Partial<MockPanelProps> = {}): MockPanelProps {
@@ -656,8 +671,15 @@ export function createWindowHost(
     }
 
     function emitRouted(session?: MockSession): void {
+        state.screen = undefined;
         state.routed = session;
         routedChanged.Fire(session);
+        routeChanged.Fire(route());
+    }
+
+    function emitScreen(screen: MockState["screen"]) {
+        state.screen = screen;
+        routeChanged.Fire(route());
     }
 
     function emitServersChanged(): void {
@@ -722,6 +744,7 @@ export function createWindowHost(
         emitChanged,
         emitConnected,
         emitRouted,
+        emitScreen,
         emitServersChanged,
         emitTimelineAnchor,
         emitTimelineChanged,

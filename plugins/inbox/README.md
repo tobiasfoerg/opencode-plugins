@@ -5,8 +5,9 @@ notification. Inbox keeps a reference to each new, settled reply. Open the
 original session to read it. Separately authorized sources can submit highlights.
 
 **For private, single-owner OpenCode V2 services.** Tested on 2.6.4 and 2.6.7.
-Opening a list, selecting an item or jumping to a message never acknowledges it.
-Personal changes require a separate opt-in. Real approvals stay in their source conversation.
+Browsing a list leaves receipts unchanged. With personal changes enabled,
+opening a **Needs attention** row in Rune marks that revision read once
+navigation succeeds. Real approvals stay in their source conversation.
 
 Each new reply can carry a short, deterministic excerpt of its final user-visible
 answer. Inbox derives it locally from that response only, without an inference
@@ -194,7 +195,18 @@ OpenCode 2.6.7 puts this section above New session in Sessions mode and
 below the navigation actions in Tabs mode. It needs a visible sidebar with
 the plugin section slot; separate Settings windows don't provide one.
 
-Click a row or press `Enter` to open its source. Opening leaves read states unchanged.
+Click a row or press `Enter` to open its source. In the **Needs attention**
+sidebar section and the panel’s **Needs attention** filter, a successful open
+also marks the displayed unread revision read on a trusted service. For a
+message link, Inbox waits up to eight seconds for the matching timeline anchor.
+Rune can anchor a multi-step reply at its first assistant message. Inbox can
+recognize that ID for up to 256 recently observed multi-step replies in memory.
+After a restart or eviction it requires the linked message ID itself.
+If the host only opens the conversation, anchors a different message, or
+cannot confirm the jump, the receipt stays unchanged. Items without a message
+link use the source conversation. The server checks the revision and edit again.
+Read-only rows, other filters, opening menus, moving selection, First/Next
+unread and browsing `/inbox` leave receipts alone. Reading a decision leaves it open.
 
 The list scrolls separately from the controls. Drag the scrollbar to seek,
 or use `Home` and `End` for the first and last row. Hover a time for the full
@@ -298,13 +310,6 @@ or timeout. There is no offline queue. Run one server process per store.
 
 `opencode.jsonc` can load the package. The server environment takes precedence
 over the private policy file. Neither plugin options nor panel actions edit that policy.
-
-### Batch receipts
-
-On a trusted single-owner service, the `bulk` and `undoBulk` RPC methods change
-read states for a complete filter selection. They check the exact item revisions
-and edits. The server keeps up to eight Undo receipts in memory for five minutes.
-Like individual read actions, these calls rely on trusted service access.
 
 ## Data and recovery
 

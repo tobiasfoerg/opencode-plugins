@@ -125,42 +125,6 @@ function listCalls(h: ReturnType<typeof host>) {
     return h.calls.filter((call) => call.method === "list");
 }
 
-// Measure the plugin tree in logical points. In 2.6.7 Sessions mode the next
-// four native rows are 28 points high with 3-point gaps (navigation/list.rs).
-// Report their offsets from the slot top, ignoring constant host/peer insets.
-function geometry(h: ReturnType<typeof host>, count?: number, folded = false) {
-    const root = h.renderSlot()!;
-    assert.equal(h.slot().order, 50);
-    assert.equal(root.key, "inbox-sidebar");
-    assert.equal(root.shrink, false);
-    const children = root.children!;
-    assert.deepEqual(
-        children.map((child) => child.key),
-        ["open-inbox-sidebar", "inbox-urgent-header", ...(folded ? [] : ["inbox-urgent-rows"])],
-    );
-    let bottom = 0;
-    const starts = children.map((child) => {
-        assert.equal(child.shrink, false);
-        const top = bottom + Number(child.mt ?? 0);
-        bottom = top + Number(child.h);
-        return top;
-    });
-    assert.deepEqual(starts, folded ? [0, 40] : [0, 40, 71]);
-    assert.equal(bottom, root.h);
-    assert.deepEqual(
-        [0, 31, 62, 93].map((offset) => bottom + offset),
-        folded ? [68, 99, 130, 161] : [161, 192, 223, 254],
-    );
-    assert.equal(findIn(root, "inbox-urgent-count")?.text, count?.toString());
-    const rows = nodesOf(root).filter((node) => node.role === "listitem");
-    assert.equal(rows.length, folded ? 0 : Math.min(count ?? 0, 3));
-    for (const item of rows) assert.equal(item.h, 28);
-    if (count === undefined) assert.equal(findIn(root, "inbox-sidebar-pill"), undefined);
-    if (!rows.length)
-        assert.equal(nodesOf(root).filter((node) => node.key?.startsWith("open-inbox-urgent-")).length, 0);
-    return root;
-}
-
 test("registers the native Rune panel, settings page, commands and read-only sidebar refresh", async () => {
     const h = host();
     assert.equal(h.panel().id, "inbox");
@@ -323,6 +287,102 @@ test("main sidebar shows a trailing count pill, hides zero, tracks active state 
     assert.equal(findIn(slot, "open-inbox-sidebar")?.disabled, true);
 });
 
+// Measure the plugin tree in logical points. In 2.6.7 Sessions mode the next
+// four native rows are 28 points high with 3-point gaps (navigation/list.rs).
+// Report their offsets from the slot top, ignoring constant host/peer insets.
+function geometry(h: ReturnType<typeof host>, count?: number, folded = false) {
+    const root = h.renderSlot()!;
+    assert.equal(h.slot().order, 50);
+    assert.equal(root.key, "inbox-sidebar");
+    assert.equal(root.shrink, false);
+    const children = root.children!;
+    assert.deepEqual(
+        children.map((child) => child.key),
+        ["open-inbox-sidebar", "inbox-urgent-header", ...(folded ? [] : ["inbox-urgent-rows"])],
+    );
+    let bottom = 0;
+    const starts = children.map((child) => {
+        assert.equal(child.shrink, false);
+        const top = bottom + Number(child.mt ?? 0);
+        bottom = top + Number(child.h);
+        return top;
+    });
+    assert.deepEqual(starts, folded ? [0, 40] : [0, 40, 71]);
+    assert.equal(bottom, root.h);
+    assert.deepEqual(
+        [0, 31, 62, 93].map((offset) => bottom + offset),
+        folded ? [68, 99, 130, 161] : [161, 192, 223, 254],
+    );
+    assert.equal(findIn(root, "inbox-urgent-count")?.text, count?.toString());
+    const rows = nodesOf(root).filter((node) => node.role === "listitem");
+    assert.equal(rows.length, folded ? 0 : Math.min(count ?? 0, 3));
+    for (const item of rows) assert.equal(item.h, 28);
+    if (count === undefined) assert.equal(findIn(root, "inbox-sidebar-pill"), undefined);
+    if (!rows.length)
+        assert.equal(nodesOf(root).filter((node) => node.key?.startsWith("open-inbox-urgent-")).length, 0);
+    return root;
+}
+
+test("Sessions action offsets stay fixed through 3 → 0 → loading → 1, panel changes, errors, Home and drafts", async () => {
+    const h = host();
+    const items = [1, 2, 3].map((i) => row({ id: `item${i}`, edit: 1, preview: `private ${i}`, message: `msg${i}` }));
+    h.state.defaultView = () => ({ ...emptyView(items), writable: true });
+    geometry(h);
+    await h.flush();
+    const full = geometry(h, 3);
+    const old = findIn(full, "open-inbox-urgent-item1")!;
+    h.state.defaultView = () => emptyView(items.map((item) => ({ ...item, unread: false })));
+    h.emitChanged();
+    assert.doesNotMatch(JSON.stringify(geometry(h)), /private/);
+    await h.flush();
+    geometry(h, 0);
+    let complete!: (reply: MockReply) => void;
+    h.state.autoCounts = false;
+    h.state.replies.push({
+        promise: new Promise((resolve) => {
+            complete = resolve;
+        }),
+    });
+    h.emitChanged();
+    assert.match(textOf(geometry(h)), /Loading/);
+    h.state.defaultView = () => emptyView([items[0]]);
+    complete({ output: emptyView([items[0]]) });
+    await h.flush();
+    const main = findIn(geometry(h, 1), "open-inbox-sidebar")!;
+    await main.onKey?.({ keyName: "Enter" });
+    h.render();
+    await h.flush();
+    assert.equal(findIn(geometry(h, 1), "open-inbox-sidebar")?.selected, true);
+    h.closePanel();
+    assert.equal(findIn(geometry(h, 1), "open-inbox-sidebar")?.selected, false);
+    h.emitConnected(false);
+    assert.match(textOf(geometry(h)), /unavailable/);
+    h.emitConnected(true);
+    await h.flush();
+    geometry(h, 1);
+    h.state.replies.push({ offline: true });
+    h.emitChanged();
+    await h.flush();
+    assert.match(textOf(geometry(h)), /unavailable/);
+    const calls = h.calls.length;
+    for (const kind of ["home", "draft", "automations", "settings"]) {
+        // The route may change before the old routed session disappears.
+        h.emitScreen({ kind, server: "remote", directory: "/other" });
+        const idle = geometry(h);
+        assert.equal(findIn(idle, "open-inbox-sidebar")?.disabled, true);
+        assert.doesNotMatch(JSON.stringify(idle), /private|msg1/);
+    }
+    h.emitRouted(undefined);
+    geometry(h);
+    await old.onKey?.({ keyName: "Enter" });
+    await main.onPress?.();
+    await h.flush();
+    assert.equal(h.state.panelState, "closed");
+    assert.equal(h.state.scrollCalls.length, 0);
+    assert.equal(h.calls.length, calls);
+    assert(h.calls.every((call) => call.method === "list"));
+});
+
 test("folding alone changes height; only one boolean survives across screens, windows and reopen", async () => {
     const store = disclosureStore();
     const h = host(store);
@@ -365,6 +425,229 @@ test("folding alone changes height; only one boolean survives across screens, wi
     }
 });
 
+test("scope mismatches, same-id workspace and server changes reject late lists and detached actions", async () => {
+    const h = host();
+    const secret = {
+        ...emptyView([row({ id: "same", preview: "private old", message: "old", edit: 1 })]),
+        writable: true,
+    };
+    h.state.defaultView = () => secret;
+    h.render();
+    await h.flush();
+    const original = geometry(h, 1);
+    h.state.autoCounts = false;
+    let complete!: (reply: MockReply) => void;
+    h.state.replies.push({
+        promise: new Promise((resolve) => {
+            complete = resolve;
+        }),
+    });
+    h.closePanel();
+    h.emitChanged();
+    geometry(h);
+    const before = h.calls.length;
+    h.emitScreen({ kind: "session", server: "remote", sessionId: "one", directory: "/new" });
+    geometry(h);
+    assert.equal(h.calls.length, before);
+    h.state.defaultView = () => emptyView([row({ id: "same", preview: "current", message: "new", edit: 1 })]);
+    h.emitRouted({ id: "one", serverId: "remote", directory: "/new" });
+    geometry(h);
+    await h.flush();
+    complete({ output: secret });
+    await h.flush();
+    const fresh = geometry(h, 1);
+    assert.equal(findIn(fresh, "sidebar-urgent-title")?.text, "current");
+    assert.doesNotMatch(JSON.stringify(fresh), /private old/);
+    await findIn(original, "open-inbox-sidebar")!.onPress?.();
+    await findIn(original, "inbox-urgent-header")!.onPress?.();
+    await findIn(original, "open-inbox-urgent-same")!.onPress?.();
+    assert.equal(h.state.scrollCalls.length, 0);
+    assert.equal(h.state.panelOpened, undefined);
+    assert.equal(h.calls.length, before + 1);
+    assert.deepEqual(h.calls.at(-1)?.options, { server: "remote", directory: "/new" });
+    h.state.server = "another";
+    h.emitServersChanged();
+    geometry(h);
+    await findIn(fresh, "open-inbox-urgent-same")!.onKey?.({ keyName: "Enter" });
+    assert.equal(h.calls.length, before + 1);
+    h.emitRouted({ id: "one", serverId: "another", directory: "/new" });
+    geometry(h);
+    await h.flush();
+    await findIn(geometry(h, 1), "open-inbox-urgent-same")!.onPress?.();
+    await h.flush();
+    assert.equal(h.state.scrollCalls.length, 1);
+    assert.equal(h.state.scrollCalls[0].messageId, "new");
+    assert(h.calls.every((call) => call.method === "list"));
+    assert.deepEqual(h.calls.at(-1)?.options, { server: "another", directory: "/new" });
+});
+
+test("2.6.7 sends raw sidecar route/slot keys and local session, RPC and change-event keys", async () => {
+    for (const panel of [true, false]) {
+        const h = host();
+        h.state.server = "local";
+        h.emitRouted({ id: "one", serverId: "local", directory: "/repo" });
+        const route = { kind: "session", sessionId: "one", server: "sidecar", directory: "/repo" };
+        let revision = 1;
+        h.state.defaultView = () => ({
+            ...emptyView([row({ id: "entry", message: "anchor", revision, edit: 3 })]),
+            writable: true,
+        });
+        h.state.pendingScroll = true;
+        geometry(h);
+        await h.flush();
+        const before = geometry(h, 1);
+        assert.deepEqual(
+            h.calls.map((call) => call.options),
+            [{ server: "local", directory: "/repo" }],
+        );
+        revision++;
+        for (const server of ["sidecar", "remote", "local/", ""]) h.emitChanged({ server });
+        assert.equal(h.calls.length, 1);
+        h.emitChanged({ server: "local" });
+        geometry(h);
+        await h.flush();
+        await findIn(before, "open-inbox-urgent-entry")!.onPress?.();
+        assert.equal(h.state.scrollCalls.length, 0);
+        const updated = geometry(h, 1);
+        if (panel) {
+            await findIn(updated, "open-inbox-sidebar")!.onPress?.();
+            h.render();
+            await h.flush();
+            await h.press("open-entry");
+        } else await findIn(updated, "open-inbox-urgent-entry")!.onPress?.();
+        assert.equal(h.state.scrollCalls[0].messageId, "anchor");
+        assert.equal(changeCalls(h).length, 0);
+        h.emitScreen(route);
+        geometry(h, 1);
+        h.emitTimelineAnchor("anchor");
+        await h.flush();
+        assert.deepEqual(
+            changeCalls(h).map((call) => call.input),
+            [{ sessionID: "one", id: "entry", revision: 2, edit: 3, op: "read" }],
+        );
+        for (const call of h.calls) assert.deepEqual(call.options, { server: "local", directory: "/repo" });
+    }
+});
+
+test("local authority is never inferred from an absent key, a different peer or a similar spelling", async () => {
+    const raw = { kind: "session", sessionId: "one", server: "sidecar", directory: "/repo" };
+    for (const override of [
+        { server: "sidecar/" },
+        { server: "remote" },
+        { server: "LOCAL" },
+        { server: undefined },
+        { sessionId: undefined },
+        { sessionId: "two" },
+        { directory: "/elsewhere" },
+        { directory: undefined },
+    ]) {
+        const h = host();
+        h.state.server = "local";
+        h.emitRouted({ id: "one", serverId: "local", directory: "/repo" });
+        h.state.pendingScroll = true;
+        h.state.defaultView = () => ({
+            ...emptyView([row({ id: "entry", message: "anchor", edit: 0 })]),
+            writable: true,
+        });
+        geometry(h);
+        await h.flush();
+        const prior = findIn(geometry(h, 1), "open-inbox-urgent-entry")!;
+        await prior.onPress?.();
+        h.emitScreen({ ...raw, ...override });
+        geometry(h);
+        h.render();
+        await prior.onPress?.();
+        assert.equal(h.state.scrollCalls.length, 1);
+        assert.equal(h.calls.length, 1);
+        h.emitScreen(raw);
+        h.emitTimelineAnchor("anchor");
+        await h.flush();
+        assert.equal(changeCalls(h).length, 0);
+    }
+    const h = host();
+    h.state.server = "local";
+    h.emitRouted({ id: "one", serverId: "local", directory: "/repo" });
+    h.state.server = "";
+    geometry(h);
+    h.render();
+    assert.equal(h.calls.length, 0);
+    h.state.server = "remote";
+    h.emitServersChanged();
+    geometry(h);
+    h.emitRouted({ id: "one", serverId: "remote", directory: "/repo" });
+    h.emitScreen(raw);
+    geometry(h);
+    assert.equal(h.calls.length, 0);
+    h.emitScreen({ ...raw, server: "remote" });
+    geometry(h);
+    await h.flush();
+    assert.deepEqual(
+        h.calls.map((call) => call.options.server),
+        ["remote"],
+    );
+});
+
+test("Needs attention sidebar activation opens then marks only its displayed unread revision read", async () => {
+    for (const activation of ["press", "key"] as const) {
+        const h = host();
+        const item = row({ id: `side-${activation}`, source: "one", message: "m-side", revision: 8, edit: 4 });
+        h.state.defaultView = () => ({ ...emptyView([structuredClone(item)]), writable: true });
+        let slot = h.renderSlot();
+        await h.flush();
+        slot = h.renderSlot();
+        const button = findIn(slot, `open-inbox-urgent-${item.id}`)!;
+        if (activation === "press") await button.onPress?.();
+        else await button.onKey?.({ keyName: "Enter" });
+        await h.flush();
+        assert.deepEqual(h.state.scrollCalls.at(-1), {
+            sessionId: "one",
+            messageId: "m-side",
+            options: { highlight: true },
+        });
+        assert.deepEqual(changeCalls(h).at(-1)?.input, {
+            sessionID: "one",
+            id: item.id,
+            revision: 8,
+            edit: 4,
+            op: "read",
+        });
+        assert.equal(h.state.dialogs.length, 0);
+    }
+});
+
+test("sidebar attention activation stays passive when read-only, navigation fails, or its callback is stale", async () => {
+    const h = host();
+    const item = row({ id: "side-stale", source: "one", message: "m-side" });
+    h.state.defaultView = () => emptyView([structuredClone(item)]);
+    let slot = h.renderSlot();
+    await h.flush();
+    slot = h.renderSlot();
+    const stale = findIn(slot, "open-inbox-urgent-side-stale")!;
+    h.emitRouted({ id: "two", serverId: "remote", directory: "/work" });
+    await h.flush();
+    await stale.onPress?.();
+    assert.equal(changeCalls(h).length, 0);
+
+    const readonly = host();
+    readonly.state.defaultView = () => emptyView([structuredClone(item)]);
+    slot = readonly.renderSlot();
+    await readonly.flush();
+    slot = readonly.renderSlot();
+    await findIn(slot, "open-inbox-urgent-side-stale")?.onPress?.();
+    await readonly.flush();
+    assert.equal(changeCalls(readonly).length, 0);
+
+    const failed = host();
+    failed.state.defaultView = () => ({ ...emptyView([structuredClone(item)]), writable: true });
+    failed.state.tabResult = null;
+    slot = failed.renderSlot();
+    await failed.flush();
+    slot = failed.renderSlot();
+    await findIn(slot, "open-inbox-urgent-side-stale")?.onPress?.();
+    await failed.flush();
+    assert.equal(changeCalls(failed).length, 0);
+});
+
 test("Needs attention disclosure stays collapsed across same-scope refreshes, updates its count, and ignores stale children", async () => {
     const h = host();
     h.state.defaultView = () => ({
@@ -404,6 +687,402 @@ test("Needs attention disclosure stays collapsed across same-scope refreshes, up
     await findIn(slot, "inbox-urgent-header")?.onPress?.();
     slot = h.renderSlot();
     assert.ok(findIn(slot, "open-inbox-urgent-disclose-b"));
+});
+
+test("panel Needs attention click and Enter mark read; other filters and detached handlers stay passive", async () => {
+    for (const activation of ["press", "key"] as const) {
+        const h = host();
+        const item = row({ id: `panel-${activation}`, source: "one", message: "m-panel", revision: 9, edit: 2 });
+        h.state.defaultView = () => ({ ...emptyView([structuredClone(item)]), writable: true });
+        h.render();
+        await h.flush();
+        const button = h.get(`open-${item.id}`);
+        if (activation === "press") await button.onPress?.();
+        else await button.onKey?.({ keyName: "Enter" });
+        await h.flush();
+        assert.deepEqual(changeCalls(h).at(-1)?.input, {
+            sessionID: "one",
+            id: item.id,
+            revision: 9,
+            edit: 2,
+            op: "read",
+        });
+        assert.equal(h.state.toasts.at(-1)?.actions?.[0]?.label, "Undo");
+    }
+
+    const h = host();
+    const item = row({ id: "passive", source: "one", message: "m-passive" });
+    h.state.defaultView = () => ({ ...emptyView([structuredClone(item)]), writable: true });
+    h.render();
+    await h.flush();
+    const detached = h.get("open-passive");
+    await h.change("view-tabs", "all");
+    await detached.onPress?.();
+    assert.equal(changeCalls(h).length, 0, "a detached Needs attention callback must not write");
+    await h.press("open-passive");
+    assert.equal(changeCalls(h).length, 0, "All remains passive");
+});
+
+test("an accepted timeline jump alone never acknowledges an unseen item on either surface", async () => {
+    for (const panel of [true, false]) {
+        for (const mode of ["late", "stale", "fallback", "missing"]) {
+            const h = host();
+            h.state.pendingScroll = true;
+            h.state.scrollResult = mode !== "fallback";
+            h.state.defaultView = () => ({
+                ...emptyView([row({ id: "x", message: "target", edit: 4, action: "permission" })]),
+                writable: true,
+            });
+            if (panel) h.render();
+            else h.renderSlot();
+            await h.flush();
+            if (panel) await h.press("open-x");
+            else await findIn(h.renderSlot(), "open-inbox-urgent-x")!.onPress?.();
+            await h.flush();
+            h.emitTimelineAnchor("other");
+            assert.equal(changeCalls(h).length, 0);
+            if (mode === "stale") h.emitChanged();
+            if (mode !== "missing") h.emitTimelineAnchor("target");
+            await h.flush();
+            assert.equal(changeCalls(h).length, mode === "late" ? 1 : 0);
+            if (mode === "late") assert.equal((changeCalls(h)[0].input as { op: string }).op, "read");
+        }
+    }
+});
+
+test("a confirmed multi-step anchor acknowledges the displayed final reply only", async () => {
+    const h = host();
+    h.state.pendingScroll = true;
+    h.state.defaultView = () => ({
+        ...emptyView([row({ id: "final", message: "last", turnAnchor: "first", edit: 1 })]),
+        writable: true,
+    });
+    h.render();
+    await h.flush();
+    await h.press("open-final");
+    assert.equal(h.state.scrollCalls[0].messageId, "last");
+    h.emitTimelineAnchor("unrelated");
+    assert.equal(changeCalls(h).length, 0);
+    h.emitTimelineAnchor("first");
+    await h.flush();
+    assert.deepEqual(
+        changeCalls(h).map((call) => call.input),
+        [{ id: "final", edit: 1, revision: 1, sessionID: "one", op: "read" }],
+    );
+});
+
+test("linked highlights wait for the requested source and write only the original coordinator receipt", async () => {
+    for (const panel of [true, false])
+        for (const message of [undefined, "target"])
+            for (const interrupted of [false, true]) {
+                const h = host();
+                h.state.pendingScroll = true;
+                h.state.defaultView = () => ({
+                    ...emptyView([row({ id: "link", source: "two", kind: "highlight", edit: 3, message })]),
+                    writable: true,
+                });
+                if (panel) h.render();
+                else h.renderSlot();
+                await h.flush();
+                if (panel) await h.press("open-link");
+                else await findIn(h.renderSlot(), "open-inbox-urgent-link")!.onPress?.();
+                assert.equal(changeCalls(h).length, 0);
+                if (interrupted) h.emitRouted({ id: "other", serverId: "remote", directory: "/repo" });
+                h.emitRouted({ id: "two", serverId: "remote", directory: "/repo" });
+                if (message) {
+                    assert.equal(changeCalls(h).length, 0);
+                    h.emitTimelineAnchor(message);
+                }
+                await h.flush();
+                assert.deepEqual(
+                    changeCalls(h).map((call) => call.input),
+                    interrupted ? [] : [{ sessionID: "one", id: "link", edit: 3, revision: 1, op: "read" }],
+                );
+            }
+});
+
+test("a sidebar receipt finishing during panel confirmation invalidates the batch and leaves writes usable", async () => {
+    const h = host();
+    const rows = [row({ id: "a", edit: 0, message: "m-a" }), row({ id: "b", edit: 0, message: "m-b" })];
+    h.state.defaultView = (query) => ({ ...emptyView(filterRows(rows, query.filter ?? "review")), writable: true });
+    h.renderSlot();
+    await h.flush();
+    let finish!: (value: MockReply) => void;
+    h.state.replies.push({
+        promise: new Promise((resolve) => {
+            finish = resolve;
+        }),
+    });
+    await findIn(h.renderSlot(), "open-inbox-urgent-a")!.onPress?.();
+    assert.equal(changeCalls(h).length, 1);
+    h.render();
+    await h.flush();
+    let confirm!: (value: boolean) => void;
+    h.state.confirm = new Promise((resolve) => {
+        confirm = resolve;
+    });
+    await h.press("mark-all-read");
+    rows[0].unread = false;
+    rows[0].edit = 1;
+    h.emitChanged();
+    finish({ output: { applied: true } });
+    await h.flush();
+    confirm(true);
+    await h.flush();
+    assert.equal(
+        h.calls.some((call) => call.method === "bulk"),
+        false,
+    );
+    assert.equal(h.get("reload").disabled, false);
+    assert.equal(h.find("open-a"), undefined);
+    assert.equal(findIn(h.renderSlot(), "inbox-sidebar-pill")?.text, "1");
+    assert.equal(findIn(h.renderSlot(), "inbox-urgent-count")?.text, "1");
+    await h.press("open-b");
+    assert.equal(changeCalls(h).length, 2);
+});
+
+test("bulk Undo can supersede an unfinished refresh without letting a late response overwrite it", async () => {
+    const h = host();
+    h.state.defaultView = () => ({ ...emptyView([row({ id: "x", edit: 0 })]), writable: true });
+    h.render();
+    await h.flush();
+    h.state.confirm = true;
+    let finish!: (value: MockReply) => void;
+    h.state.replies.push(
+        { output: { applied: true } },
+        {
+            promise: new Promise((resolve) => {
+                finish = resolve;
+            }),
+        },
+    );
+    await h.press("mark-all-read");
+    assert.equal(h.get("reload").disabled, true);
+    await h.state.toasts.at(-1)!.actions![0].run!();
+    await h.flush();
+    finish({ output: { ...emptyView([]), writable: true } });
+    await h.flush();
+    assert.equal(h.calls.filter((call) => call.method === "undoBulk").length, 1);
+    assert.ok(h.find("open-x"));
+    assert.equal(h.get("reload").disabled, false);
+    assert.match(h.text(), /Undid the change/);
+});
+
+test("bulk Undo sends original post-edit targets after a filter change; conflicts refresh without another write", async () => {
+    for (const op of ["read", "unread"] as const) {
+        const h = host();
+        const rows = [row({ id: "a", edit: 2 }), row({ id: "b", unread: false, edit: 5 })];
+        h.state.defaultView = (query) => ({ ...emptyView(filterRows(rows, query.filter ?? "review")), writable: true });
+        h.render();
+        await h.flush();
+        if (op === "unread") await h.change("view-tabs", "all");
+        h.state.confirm = true;
+        await h.press(`mark-all-${op}`);
+        const undo = h.state.toasts.at(-1)!.actions![0];
+        assert.equal(undo.label, "Undo");
+        const changed = rows[op === "read" ? 0 : 1];
+        changed.edit = changed.edit! + 1;
+        changed.unread = op === "unread";
+        rows.push(row({ id: "new", edit: 0 }));
+        await h.change("view-tabs", "saved");
+        h.state.replies.push({ output: { applied: false } });
+        await undo.run!();
+        await h.flush();
+        assert.deepEqual(
+            h.calls.filter((call) => call.method === "undoBulk").map((call) => call.input),
+            [
+                {
+                    sessionID: "one",
+                    filter: op === "read" ? "review" : "all",
+                    op,
+                    items: [{ id: changed.id, revision: 1, edit: changed.edit }],
+                },
+            ],
+        );
+        assert.match(h.text(), /Nothing undone/);
+        assert.equal(h.get("reload").disabled, false);
+        assert.equal(h.calls.filter((call) => call.method === "bulk").length, 1);
+    }
+});
+
+test("focus is retried once the last row mounts, in either callback order; last is exclusive", async () => {
+    for (const offsetFirst of [true, false]) {
+        const h = host();
+        h.state.defaultView = () => emptyView(Array.from({ length: 160 }, (_, i) => row({ id: `item${i}` })));
+        captured.viewport = { first: 0, size: 8 };
+        try {
+            h.render();
+            await h.flush();
+            await h.key("row-item0", "End");
+            h.state.focusCalls.length = 0;
+            const list = () => h.get("inbox-list-review-desc");
+            const offset = () =>
+                (list().onScroll as (event: unknown) => void)({
+                    kind: "scroll",
+                    x: 0,
+                    y: 7600,
+                    maxX: 0,
+                    maxY: 7600,
+                    fy: 1,
+                });
+            const visible = (last: number) =>
+                (list().onVisibleRows as (event: unknown) => void)({ kind: "visible-rows", first: last - 8, last });
+            if (offsetFirst) offset();
+            visible(159);
+            assert.equal(h.state.focusCalls.length, 0);
+            visible(160);
+            if (!offsetFirst) offset();
+            visible(160);
+            assert.deepEqual(h.state.focusCalls, ["open-item159"]);
+        } finally {
+            captured.viewport = undefined;
+        }
+    }
+});
+
+test("160 rows: bounded scroll, drag, keyboard reveal, fixed controls, responsive filter and directional navigation", async () => {
+    const h = host();
+    const rows = Array.from({ length: 160 }, (_, i) =>
+        row({ id: `n${i}`, edit: i, message: `m${i}`, at: 1000 + i, preview: `Reply ${i}` }),
+    );
+    h.state.defaultView = () => ({ ...emptyView(structuredClone(rows)), writable: true, gap: true });
+    captured.viewport = { first: 0, size: 8 };
+    try {
+        h.render();
+        await h.flush();
+        const viewport = h.get("inbox-list-review-desc");
+        assert.equal(viewport.count, 160);
+        assert.equal(viewport.scrollY, true);
+        assert.equal(h.get("inbox-page").h, "full");
+        assert.equal(h.get("rows").minH, 0);
+        assert.equal(h.get("view-tabs").items?.[0].badge, "160");
+        assert.equal(h.find("group-attention"), undefined);
+        assert.ok(h.find("row-n159"));
+        assert.equal(h.find("row-n0"), undefined);
+        // Pinned Rune 591bc516: post-layout scroll snapshots, a half-open
+        // visible range and element-relative drag fractions. Synthetic events.
+        const visible = viewport.onVisibleRows as (event: Record<string, unknown>) => void;
+        visible({ kind: "visible-rows", first: 0, last: 8 });
+        const offset = viewport.onScroll as (event: Record<string, unknown>) => void;
+        const snapshot = { kind: "scroll", key: viewport.key, x: 0, maxX: 0, maxY: 7600 };
+        offset({ ...snapshot, y: 3800, fy: 0.5 });
+        assert.equal(h.get("scroll-thumb").h, "6%");
+        assert.equal(h.get("scroll-track").children?.[0].h, "47%");
+        const drag = h.get("scroll-track").onDrag as (event: Record<string, unknown>) => void;
+        const event = {
+            kind: "drag",
+            key: "scroll-track",
+            phase: "move",
+            fx: 0.5,
+            fy: 1,
+            x: 6,
+            y: 400,
+            dx: 0,
+            dy: 200,
+            shift: false,
+            mod: false,
+            alt: false,
+        };
+        drag({ ...event, cancelled: true });
+        assert.equal(h.get("inbox-list-review-desc").scrollToIndex, undefined);
+        drag({ ...event, cancelled: false });
+        assert.equal(h.get("inbox-list-review-desc").scrollToIndex, 159);
+        assert.ok(h.find("row-n0"));
+        visible({ kind: "visible-rows", first: 152, last: 160 });
+        offset({ ...snapshot, y: 7600, fy: 1 });
+        assert.equal(h.get("inbox-list-review-desc").scrollToIndex, undefined);
+        for (const key of [
+            "reload",
+            "gap-toggle",
+            "next-unread",
+            "sort",
+            "mark-all-read",
+            "mark-all-unread",
+            "open-settings",
+        ]) {
+            assert.ok(h.find(key));
+            assert.equal(findIn(h.get("rows"), key), undefined);
+        }
+        await h.key("row-n0", "Home");
+        assert.equal(h.get("open-n159").selected, true);
+        await h.key("row-n159", "End");
+        assert.equal(h.get("open-n0").selected, true);
+        assert.equal(h.state.focusedKey, "open-n0");
+        await h.press("sort");
+        assert.equal(h.get("sort").text, "Oldest first");
+        assert.equal(h.get("open-n0").selected, true);
+        await h.press("first-unread");
+        await h.press("next-unread");
+        assert.deepEqual(
+            h.state.scrollCalls.map((call) => call.messageId),
+            ["m0", "m1"],
+        );
+        await h.key("row-n1", "j");
+        assert.equal(h.get("open-n2").selected, true);
+        const narrow = h.render({ width: 268 });
+        assert.equal(findIn(narrow, "view-picker")?.options?.length, 7);
+        assert.equal(findIn(narrow, "view-tabs"), undefined);
+        assert.ok(findIn(h.render({ width: 720 }), "view-tabs"));
+        assert.equal(changeCalls(h).length, 0);
+    } finally {
+        captured.viewport = undefined;
+    }
+});
+
+test("bulk confirms only the affected rows in the current filter, including unmounted rows; changes invalidate confirmation", async () => {
+    const h = host();
+    const rows = Array.from({ length: 161 }, (_, i) =>
+        row({ id: `r${i}`, revision: 3, edit: i, unread: i !== 159, saved: i < 160 }),
+    );
+    h.state.defaultView = (query) => ({ ...emptyView(filterRows(rows, query.filter ?? "review")), writable: true });
+    captured.viewport = { first: 0, size: 8 };
+    try {
+        h.render();
+        await h.flush();
+        await h.change("view-tabs", "saved");
+        assert.equal(h.find("row-r158"), undefined);
+        await h.press("mark-all-read");
+        assert.match(h.state.dialogs.at(-1)!.title, /159 items as read/);
+        assert.match(h.state.dialogs.at(-1)!.body!, /Saved.*offscreen/);
+        const calls = () => h.calls.filter((call) => call.method === "bulk");
+        assert.equal(calls().length, 0);
+        h.state.confirm = true;
+        await h.press("mark-all-read");
+        assert.deepEqual(calls()[0].input, {
+            sessionID: "one",
+            filter: "saved",
+            op: "read",
+            items: rows.slice(0, 159).map(({ id, revision, edit }) => ({ id, revision, edit })),
+        });
+        await h.press("mark-all-unread");
+        assert.deepEqual(calls()[1].input, {
+            sessionID: "one",
+            filter: "saved",
+            op: "unread",
+            items: [{ id: "r159", revision: 3, edit: 159 }],
+        });
+        let confirm!: (value: boolean) => void;
+        h.state.confirm = new Promise((resolve) => {
+            confirm = resolve;
+        });
+        const old = h.get("mark-all-read");
+        await old.onPress?.();
+        rows.push(row({ id: "arrival", edit: 0, saved: true }));
+        h.emitChanged();
+        confirm(true);
+        await h.flush();
+        await old.onPress?.();
+        await h.flush();
+        assert.equal(calls().length, 2);
+        assert.match(h.text(), /Nothing applied/);
+        h.state.confirm = true;
+        h.state.replies.push({ offline: true });
+        await h.press("mark-all-read");
+        assert.match(h.text(), /Could not confirm/);
+        assert.equal(calls().length, 3);
+    } finally {
+        captured.viewport = undefined;
+    }
 });
 
 test("rows use preview when present, otherwise an honest kind fallback, and drop private extras", async () => {
@@ -578,7 +1257,7 @@ test("counted tabs cover Needs attention, Unread, Saved and All while Snoozed, A
         await empty.flush();
         assert.equal(empty.get("view-tabs").items?.find((item) => item.id === "review")?.badge, undefined);
         assert.match(empty.text(), /Nothing needs review/);
-        assert.match(empty.text(), /Nothing was marked read/);
+        assert.equal(changeCalls(empty).length, 0);
         assert.equal(empty.get("first-unread").disabled, true);
         assert.equal(empty.get("next-unread").disabled, true);
         for (const [filter, label] of [
@@ -588,7 +1267,7 @@ test("counted tabs cover Needs attention, Unread, Saved and All while Snoozed, A
         ] as const) {
             await empty.change("view-tabs", filter);
             assert.match(empty.text(), new RegExp(label.replace(".", "\\.")));
-            assert.match(empty.text(), /Nothing was marked read/);
+            assert.equal(changeCalls(empty).length, 0);
         }
         for (const [filter, label] of [
             ["actions", "No open actions."],
@@ -1158,7 +1837,7 @@ test("writable row overflow menu holds every reversible action, confirms cancell
         assert.ok(h.find("menu-b"));
         assert.ok(h.find("menu-c"));
         assert.equal(h.find("resolve-c"), undefined);
-        assert.match(h.text(), /Personal changes affect this Inbox only/);
+        assert.match(h.text(), /Opening a Needs attention row marks it read/);
         assert.doesNotMatch(h.text(), /Read-only review/);
 
         // Menu structure: all valid actions, with permission requests not offering Resolve.
@@ -1338,7 +2017,7 @@ test("keyboard row movement, open, read, save, snooze, archive, resolve and menu
             messageId: "m-a",
             options: { highlight: true },
         });
-        assert.equal(changeCalls(h).length, 0);
+        assert.equal((changeCalls(h).at(-1)?.input as Record<string, unknown> | undefined)?.op, "read");
 
         await h.key("row-a", "u");
         assert.equal(
@@ -1412,7 +2091,7 @@ test("writes re-fetch after conflicts and surface transport or malformed failure
     assert.match(h.text(), /Reloaded the latest state/);
     assert.equal(h.get("notice").role, "alert");
     assert.ok(h.find("menu-a"));
-    assert.match(h.text(), /Read-only review|Personal changes affect/);
+    assert.match(h.text(), /Opening a Needs attention row marks it read/);
 
     h.state.replies.push({ error: new Error("private upstream token abc123") });
     h.state.menuResult = "unread";
@@ -2814,248 +3493,4 @@ test("rows are listitems with a separate open target and overflow button, withou
     assert.equal(h.get("menu-a").type, "iconButton");
     assert.equal(h.get("rows").role, "list");
     assert.ok(h.calls.every((call) => call.method === "list"));
-});
-
-test("bulk Undo can supersede an unfinished refresh without letting a late response overwrite it", async () => {
-    const h = host();
-    h.state.defaultView = () => ({ ...emptyView([row({ id: "x", edit: 0 })]), writable: true });
-    h.render();
-    await h.flush();
-    h.state.confirm = true;
-    let finish!: (value: MockReply) => void;
-    h.state.replies.push(
-        { output: { applied: true } },
-        {
-            promise: new Promise((resolve) => {
-                finish = resolve;
-            }),
-        },
-    );
-    await h.press("mark-all-read");
-    assert.equal(h.get("reload").disabled, true);
-    await h.state.toasts.at(-1)!.actions![0].run!();
-    await h.flush();
-    finish({ output: { ...emptyView([]), writable: true } });
-    await h.flush();
-    assert.equal(h.calls.filter((call) => call.method === "undoBulk").length, 1);
-    assert.ok(h.find("open-x"));
-    assert.equal(h.get("reload").disabled, false);
-    assert.match(h.text(), /Undid the change/);
-});
-
-test("bulk Undo sends original post-edit targets after a filter change; conflicts refresh without another write", async () => {
-    for (const op of ["read", "unread"] as const) {
-        const h = host();
-        const rows = [row({ id: "a", edit: 2 }), row({ id: "b", unread: false, edit: 5 })];
-        h.state.defaultView = (query) => ({ ...emptyView(filterRows(rows, query.filter ?? "review")), writable: true });
-        h.render();
-        await h.flush();
-        if (op === "unread") await h.change("view-tabs", "all");
-        h.state.confirm = true;
-        await h.press(`mark-all-${op}`);
-        const undo = h.state.toasts.at(-1)!.actions![0];
-        assert.equal(undo.label, "Undo");
-        const changed = rows[op === "read" ? 0 : 1];
-        changed.edit = changed.edit! + 1;
-        changed.unread = op === "unread";
-        rows.push(row({ id: "new", edit: 0 }));
-        await h.change("view-tabs", "saved");
-        h.state.replies.push({ output: { applied: false } });
-        await undo.run!();
-        await h.flush();
-        assert.deepEqual(
-            h.calls.filter((call) => call.method === "undoBulk").map((call) => call.input),
-            [
-                {
-                    sessionID: "one",
-                    filter: op === "read" ? "review" : "all",
-                    op,
-                    items: [{ id: changed.id, revision: 1, edit: changed.edit }],
-                },
-            ],
-        );
-        assert.match(h.text(), /Nothing undone/);
-        assert.equal(h.get("reload").disabled, false);
-        assert.equal(h.calls.filter((call) => call.method === "bulk").length, 1);
-    }
-});
-
-test("focus is retried once the last row mounts, in either callback order; last is exclusive", async () => {
-    for (const offsetFirst of [true, false]) {
-        const h = host();
-        h.state.defaultView = () => emptyView(Array.from({ length: 160 }, (_, i) => row({ id: `item${i}` })));
-        captured.viewport = { first: 0, size: 8 };
-        try {
-            h.render();
-            await h.flush();
-            await h.key("row-item0", "End");
-            h.state.focusCalls.length = 0;
-            const list = () => h.get("inbox-list-review-desc");
-            const offset = () =>
-                (list().onScroll as (event: unknown) => void)({
-                    kind: "scroll",
-                    x: 0,
-                    y: 7600,
-                    maxX: 0,
-                    maxY: 7600,
-                    fy: 1,
-                });
-            const visible = (last: number) =>
-                (list().onVisibleRows as (event: unknown) => void)({ kind: "visible-rows", first: last - 8, last });
-            if (offsetFirst) offset();
-            visible(159);
-            assert.equal(h.state.focusCalls.length, 0);
-            visible(160);
-            if (!offsetFirst) offset();
-            visible(160);
-            assert.deepEqual(h.state.focusCalls, ["open-item159"]);
-        } finally {
-            captured.viewport = undefined;
-        }
-    }
-});
-
-test("160 rows: bounded scroll, drag, keyboard reveal, fixed controls, responsive filter and directional navigation", async () => {
-    const h = host();
-    const rows = Array.from({ length: 160 }, (_, i) =>
-        row({ id: `n${i}`, edit: i, message: `m${i}`, at: 1000 + i, preview: `Reply ${i}` }),
-    );
-    h.state.defaultView = () => ({ ...emptyView(structuredClone(rows)), writable: true, gap: true });
-    captured.viewport = { first: 0, size: 8 };
-    try {
-        h.render();
-        await h.flush();
-        const viewport = h.get("inbox-list-review-desc");
-        assert.equal(viewport.count, 160);
-        assert.equal(viewport.scrollY, true);
-        assert.equal(h.get("inbox-page").h, "full");
-        assert.equal(h.get("rows").minH, 0);
-        assert.equal(h.get("view-tabs").items?.[0].badge, "160");
-        assert.equal(h.find("group-attention"), undefined);
-        assert.ok(h.find("row-n159"));
-        assert.equal(h.find("row-n0"), undefined);
-        // Pinned Rune 591bc516: post-layout scroll snapshots, a half-open
-        // visible range and element-relative drag fractions. Synthetic events.
-        const visible = viewport.onVisibleRows as (event: Record<string, unknown>) => void;
-        visible({ kind: "visible-rows", first: 0, last: 8 });
-        const offset = viewport.onScroll as (event: Record<string, unknown>) => void;
-        const snapshot = { kind: "scroll", key: viewport.key, x: 0, maxX: 0, maxY: 7600 };
-        offset({ ...snapshot, y: 3800, fy: 0.5 });
-        assert.equal(h.get("scroll-thumb").h, "6%");
-        assert.equal(h.get("scroll-track").children?.[0].h, "47%");
-        const drag = h.get("scroll-track").onDrag as (event: Record<string, unknown>) => void;
-        const event = {
-            kind: "drag",
-            key: "scroll-track",
-            phase: "move",
-            fx: 0.5,
-            fy: 1,
-            x: 6,
-            y: 400,
-            dx: 0,
-            dy: 200,
-            shift: false,
-            mod: false,
-            alt: false,
-        };
-        drag({ ...event, cancelled: true });
-        assert.equal(h.get("inbox-list-review-desc").scrollToIndex, undefined);
-        drag({ ...event, cancelled: false });
-        assert.equal(h.get("inbox-list-review-desc").scrollToIndex, 159);
-        assert.ok(h.find("row-n0"));
-        visible({ kind: "visible-rows", first: 152, last: 160 });
-        offset({ ...snapshot, y: 7600, fy: 1 });
-        assert.equal(h.get("inbox-list-review-desc").scrollToIndex, undefined);
-        for (const key of [
-            "reload",
-            "gap-toggle",
-            "next-unread",
-            "sort",
-            "mark-all-read",
-            "mark-all-unread",
-            "open-settings",
-        ]) {
-            assert.ok(h.find(key));
-            assert.equal(findIn(h.get("rows"), key), undefined);
-        }
-        await h.key("row-n0", "Home");
-        assert.equal(h.get("open-n159").selected, true);
-        await h.key("row-n159", "End");
-        assert.equal(h.get("open-n0").selected, true);
-        assert.equal(h.state.focusedKey, "open-n0");
-        await h.press("sort");
-        assert.equal(h.get("sort").text, "Oldest first");
-        assert.equal(h.get("open-n0").selected, true);
-        await h.press("first-unread");
-        await h.press("next-unread");
-        assert.deepEqual(
-            h.state.scrollCalls.map((call) => call.messageId),
-            ["m0", "m1"],
-        );
-        await h.key("row-n1", "j");
-        assert.equal(h.get("open-n2").selected, true);
-        const narrow = h.render({ width: 268 });
-        assert.equal(findIn(narrow, "view-picker")?.options?.length, 7);
-        assert.equal(findIn(narrow, "view-tabs"), undefined);
-        assert.ok(findIn(h.render({ width: 720 }), "view-tabs"));
-        assert.equal(changeCalls(h).length, 0);
-    } finally {
-        captured.viewport = undefined;
-    }
-});
-
-test("bulk confirms only the affected rows in the current filter, including unmounted rows; changes invalidate confirmation", async () => {
-    const h = host();
-    const rows = Array.from({ length: 161 }, (_, i) =>
-        row({ id: `r${i}`, revision: 3, edit: i, unread: i !== 159, saved: i < 160 }),
-    );
-    h.state.defaultView = (query) => ({ ...emptyView(filterRows(rows, query.filter ?? "review")), writable: true });
-    captured.viewport = { first: 0, size: 8 };
-    try {
-        h.render();
-        await h.flush();
-        await h.change("view-tabs", "saved");
-        assert.equal(h.find("row-r158"), undefined);
-        await h.press("mark-all-read");
-        assert.match(h.state.dialogs.at(-1)!.title, /159 items as read/);
-        assert.match(h.state.dialogs.at(-1)!.body!, /Saved.*offscreen/);
-        const calls = () => h.calls.filter((call) => call.method === "bulk");
-        assert.equal(calls().length, 0);
-        h.state.confirm = true;
-        await h.press("mark-all-read");
-        assert.deepEqual(calls()[0].input, {
-            sessionID: "one",
-            filter: "saved",
-            op: "read",
-            items: rows.slice(0, 159).map(({ id, revision, edit }) => ({ id, revision, edit })),
-        });
-        await h.press("mark-all-unread");
-        assert.deepEqual(calls()[1].input, {
-            sessionID: "one",
-            filter: "saved",
-            op: "unread",
-            items: [{ id: "r159", revision: 3, edit: 159 }],
-        });
-        let confirm!: (value: boolean) => void;
-        h.state.confirm = new Promise((resolve) => {
-            confirm = resolve;
-        });
-        const old = h.get("mark-all-read");
-        await old.onPress?.();
-        rows.push(row({ id: "arrival", edit: 0, saved: true }));
-        h.emitChanged();
-        confirm(true);
-        await h.flush();
-        await old.onPress?.();
-        await h.flush();
-        assert.equal(calls().length, 2);
-        assert.match(h.text(), /Nothing applied/);
-        h.state.confirm = true;
-        h.state.replies.push({ offline: true });
-        await h.press("mark-all-read");
-        assert.match(h.text(), /Could not confirm/);
-        assert.equal(calls().length, 3);
-    } finally {
-        captured.viewport = undefined;
-    }
 });
