@@ -25,7 +25,7 @@ export type CommandDisplay = {
     relative?: (ms: number, now: number) => string;
 };
 type Shown = { revision: number; edit?: number; hasPreview: boolean };
-type Target = Shown & { id: string; position: number };
+type Target = Shown & { id: string; position: number; readOnOpen: boolean };
 type ReturnPage = { filter: Filter; after?: Boundary };
 type Boundary = { direction: "previous" | "next"; id: string };
 type Draft =
@@ -532,6 +532,7 @@ export async function registerCommands(
         draft: Draft,
         replaceOwn: boolean,
         snapshot?: number,
+        afterOpen?: (entry: Descriptor) => Promise<boolean>,
     ): Promise<boolean> {
         const id = `${INBOX_FORM_PREFIX}${randomUUID()}`;
         const ready = await prepare(sessionID, replaceOwn);
@@ -580,6 +581,15 @@ export async function registerCommands(
             await cancelForm(sessionID, id);
             return false;
         }
+        if (afterOpen) {
+            let accepted = false;
+            try {
+                accepted = await afterOpen(entry);
+            } finally {
+                if (!accepted && detach(id)) await cancelForm(sessionID, id);
+            }
+            return accepted;
+        }
         return true;
     }
 
@@ -625,13 +635,14 @@ export async function registerCommands(
         };
     }
 
-    function target(row: Row, position: number): Target {
+    function target(row: Row, position: number, writable: boolean): Target {
         return {
             id: row.id,
             position,
             revision: row.revision,
             edit: row.edit,
             hasPreview: !!rowPreview(row),
+            readOnOpen: writable && !!review.change && validEdit(row.edit) && row.unread,
         };
     }
 
@@ -649,7 +660,7 @@ export async function registerCommands(
         const current = clock();
         const contexts = contextLabels(rows, names, sessionID);
         for (const row of rows.slice(start, end)) {
-            const shown = target(row, start + options.length + 1);
+            const shown = target(row, start + options.length + 1, writable);
             const context = contexts.get(row.source) ?? sessionLabel(names, row.source, sessionID);
             const state = writable && !validEdit(row.edit) ? `${stateName(row)} · Read-only` : stateName(row);
             const when = customTime ? customTime(row.at) : compactTime(row.at, current, locale, timeZone);
@@ -778,10 +789,11 @@ export async function registerCommands(
             filter: shownFilter,
             after: start ? { direction: "next", id: rows[start - 1].id } : undefined,
         };
-        const prompt =
-            writable && review.change && [...allowed.values()].some((t) => validEdit(t.edit))
-                ? "Open an item."
-                : "Read-only.";
+        const prompt = [...allowed.values()].some((t) => t.readOnOpen)
+            ? "Open to mark read."
+            : writable && review.change && [...allowed.values()].some((t) => validEdit(t.edit))
+              ? "Open an item."
+              : "Read-only.";
         const field = choiceField("item", `${feedback ? `${feedback} ` : ""}${prompt}${detail}`, options);
         return openForm(
             sessionID,
@@ -801,15 +813,17 @@ export async function registerCommands(
         replaceOwn: boolean,
         page: ReturnPage,
         remaining: Target[],
+        openedFrom?: Descriptor,
     ): Promise<boolean> {
         const { rows, writable: viewWritable, preferences, names, snapshot, gap } = view;
         const edit = validEdit(row.edit) ? row.edit : undefined;
         const snoozeMinutes = snoozeMinutesOf(preferences);
         const writable = viewWritable && edit !== undefined && typeof review.change === "function";
+        const receipt = openedFrom && writable && row.unread ? openedFrom : undefined;
         const allowed = new Set<ActionOp>();
         const options: ChoiceOption[] = [];
         if (writable) {
-            for (const control of actionControls(row, snoozeMinutes)) {
+            for (const control of actionControls(receipt ? { ...row, unread: false } : row, snoozeMinutes)) {
                 allowed.add(control.op);
                 options.push({ value: control.op, label: control.label });
             }
@@ -820,7 +834,7 @@ export async function registerCommands(
         if (following && stillShown(following, next)) {
             navigation.push({
                 value: "next",
-                label: `Next · ${next.position}. ${primaryName(following)}`,
+                label: `Next · ${next.position}. ${primaryName(following)}${next.readOnOpen ? " · Open & mark read" : ""}`,
                 description: `${contextFor(rows, names, sessionID, following.source)} · ${time(following.at)}`,
             });
         } else {
@@ -856,7 +870,57 @@ export async function registerCommands(
             },
             replaceOwn,
             snapshot,
+            receipt ? (detail) => acknowledgeOpen(receipt, detail) : undefined,
         );
+    }
+
+    // The submitted item choice is the viewing signal. Creating a form by
+    // itself (including /inbox first or next) never authorizes a receipt.
+    // Wait for the detail to open successfully before committing the read.
+    async function acknowledgeOpen(selection: Descriptor, detail: Descriptor) {
+        if (detail.kind !== "action" || !review.change || !validEntry(selection)) return false;
+        const { sessionID, itemID, revision, edit } = detail;
+        if (!(await stillVisible(sessionID, detail))) return false;
+        if (!validEntry(selection) || !validEntry(detail) || pending.get(detail.id) !== detail) return false;
+        const applied = await review.change(
+            sessionID,
+            { id: itemID, revision, edit, op: "read" },
+            selection.expiresAt,
+            async () => {
+                // Replies and dismissals can queue behind this very event. Ask the
+                // host again after waiting for the store and source access checks.
+                const [listed, permissions] = await Promise.all([
+                    forms.list({ sessionID }),
+                    ctx.permission.list({
+                        sessionID: sessionID as Parameters<Plugin.Context["permission"]["list"]>[0]["sessionID"],
+                    }),
+                ]);
+                if (
+                    !Array.isArray(listed) ||
+                    !Array.isArray(permissions) ||
+                    permissions.length ||
+                    listed.some((form) => form.id !== detail.id || form.sessionID !== sessionID || !isOwnForm(form))
+                )
+                    return false;
+                const form = await forms.get({ sessionID, formID: detail.id as FormID });
+                return (
+                    form.id === detail.id &&
+                    form.sessionID === sessionID &&
+                    isOwnForm(form) &&
+                    (form.state.status === "pending" || form.state.status === "answered") &&
+                    validEntry(selection) &&
+                    validEntry(detail) &&
+                    pending.get(detail.id) === detail
+                );
+            },
+        );
+        if (!applied) return false;
+        // changeItem increments edit exactly once. Never adopt a later edit
+        // from a fresh list: it might already include somebody else's undo.
+        // Read items may have left Review/Unread. Back keeps the source view.
+        detail.edit = edit + 1;
+        detail.filter = "all";
+        return true;
     }
 
     async function openConfirmForm(
@@ -980,7 +1044,12 @@ export async function registerCommands(
             const view = await fetchView(entry.sessionID, entry.page.filter);
             if (!validEntry(entry)) return;
             const row = view.rows.find((candidate) => candidate.id === itemID);
-            if (!row || !stillShown(row, shown)) return;
+            if (
+                !row ||
+                !stillShown(row, shown) ||
+                target(row, shown.position, view.writable).readOnOpen !== shown.readOnOpen
+            )
+                return;
             await openActionForm(
                 view,
                 entry.sessionID,
@@ -989,6 +1058,7 @@ export async function registerCommands(
                 false,
                 entry.page,
                 targets.slice(index + 1),
+                shown.readOnOpen ? entry : undefined,
             );
             return;
         }
@@ -1167,7 +1237,7 @@ export async function registerCommands(
                     return;
                 }
                 const view = await fetchView(sessionID, filter, false);
-                const { enabled, rows, preferences } = view;
+                const { enabled, rows, writable, preferences } = view;
                 if (!enabled || !rows.length) {
                     await status(
                         sessionID,
@@ -1194,7 +1264,9 @@ export async function registerCommands(
                     row,
                     true,
                     { filter: filter ?? preferences?.defaultFilter ?? "review" },
-                    rows.slice(index + 1, index + PAGE_SIZE).map((next, offset) => target(next, index + offset + 2)),
+                    rows
+                        .slice(index + 1, index + PAGE_SIZE)
+                        .map((next, offset) => target(next, index + offset + 2, writable)),
                 );
                 if (!opened) throw new InboxError(disposed || signal.aborted ? UNAVAILABLE : BUSY);
                 cursors.set(key, row.id);

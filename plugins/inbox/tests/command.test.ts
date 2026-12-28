@@ -95,6 +95,7 @@ function createHost(review: Review, initial: FakeForm[] = []) {
     const controller = new AbortController();
     const events = eventStream();
     const forms = new Map<string, FakeForm>();
+    const settled = new Map<string, "answered" | "cancelled">();
     for (const form of initial) forms.set(form.id, form);
     const created: FakeForm[] = [];
     const cancelled: string[] = [];
@@ -125,6 +126,14 @@ function createHost(review: Review, initial: FakeForm[] = []) {
         },
         session: {
             form: {
+                get: async ({ formID }: { formID: string }) => {
+                    const form = created.find((f) => f.id === formID);
+                    if (!form) throw new Error("Missing");
+                    return {
+                        ...form,
+                        state: { status: forms.has(formID) ? "pending" : (settled.get(formID) ?? "cancelled") },
+                    };
+                },
                 list: async ({ sessionID }: { sessionID: string }) => {
                     if (failList) throw new Error("SECRET list failure");
                     return [...forms.values()].filter((form) => form.sessionID === sessionID);
@@ -196,11 +205,11 @@ function createHost(review: Review, initial: FakeForm[] = []) {
             await flush();
         },
         async reply(id: string, sessionID: string, answer: Record<string, unknown>) {
-            forms.delete(id);
+            if (forms.delete(id)) settled.set(id, "answered");
             await host.emit("form.replied", { id, sessionID, answer });
         },
         async cancelForm(id: string, sessionID = "s1") {
-            forms.delete(id);
+            if (forms.delete(id)) settled.set(id, "cancelled");
             await host.emit("form.cancelled", { id, sessionID });
         },
     };
@@ -239,7 +248,12 @@ function makeReview(options: {
     const subscriptionCalls: Array<{ input: SubscriptionInput; expiresAt?: number }> = [];
     const review: {
         list(query: Query): Promise<TestView>;
-        change?: (sessionID: string, change: TestChange, expiresAt: number) => Promise<boolean>;
+        change?: (
+            sessionID: string,
+            change: TestChange,
+            expiresAt: number,
+            canCommit?: () => Promise<boolean>,
+        ) => Promise<boolean>;
         subscription?: (input: SubscriptionInput, expiresAt?: number) => Promise<boolean>;
     } = {
         async list(query) {
@@ -250,7 +264,8 @@ function makeReview(options: {
     };
     if (options.change) {
         const handler = options.change;
-        review.change = async (sessionID, change, expiresAt) => {
+        review.change = async (sessionID, change, expiresAt, canCommit) => {
+            if (canCommit && !(await canCommit())) return false;
             changeCalls.push({ sessionID, change, expiresAt });
             return handler(sessionID, change, expiresAt);
         };
@@ -328,13 +343,13 @@ test("registers /inbox and opens a generic, content-free item form without a pre
     assert.equal(changeCalls.length, 0);
 });
 
-test("a submitted selection opens its bound action form passively; direct actions commit the bound revision", async () => {
+test("one submitted selection reads the bound revision; Mark unread uses its exact post-read edit", async () => {
     vi.useFakeTimers();
     const now = new Date("2026-01-02T00:00:00.000Z").getTime();
     vi.setSystemTime(now);
     let rows = [row({ id: "i1", revision: 2, edit: 5, unread: true })];
     const { review, changeCalls } = makeReview({
-        view: () => view(rows),
+        view: ({ filter }) => view(filter === "all" ? rows : rows.filter((r) => r.unread)),
         change: async (_, change) => {
             rows = [{ ...rows[0], unread: change.op === "unread", edit: change.edit + 1 }];
             return true;
@@ -343,47 +358,164 @@ test("a submitted selection opens its bound action form passively; direct action
     const host = await start(review);
     hosts.push(host);
 
-    await host.run("all");
+    await host.run("");
     const select = host.created[0] as FakeForm;
     assert.equal(select.fields[0].title, undefined);
-    assert.match(select.fields[0].description!, /Open an item/);
+    assert.match(select.fields[0].description!, /Open to mark read/);
     await host.reply(select.id, "s1", { item: "i1" });
-    assert.equal(changeCalls.length, 0);
+    assert.deepEqual(changeCalls, [
+        { sessionID: "s1", change: { id: "i1", revision: 2, edit: 5, op: "read" }, expiresAt: now + INBOX_FORM_TTL_MS },
+    ]);
 
     const action = host.created[1] as FakeForm;
     assert.equal(action.metadata?.kind, "inbox");
-    assert.deepEqual(optionValues(action), ["read", "back", "save", "snooze", "archive", "done"]);
+    assert.deepEqual(optionValues(action), ["unread", "back", "save", "snooze", "archive", "done"]);
     assert.equal(action.fields[0]?.default, undefined);
     assert.equal(action.fields[0].description, "this conversation · LOCAL 1");
     assert(!host.forms.has(select.id));
     assert(host.forms.has(action.id));
 
-    await host.reply(action.id, "s1", { action: "read" });
-    assert.deepEqual(changeCalls, [
-        { sessionID: "s1", change: { id: "i1", revision: 2, edit: 5, op: "read" }, expiresAt: now + INBOX_FORM_TTL_MS },
-    ]);
-    const afterRead = host.created.at(-1) as FakeForm;
-    assert.equal(afterRead.fields[0].key, "item");
-    assert.match(afterRead.fields[0].description!, /Marked read/);
-    assert.match(afterRead.title, /1 item/);
-    await host.reply(afterRead.id, "s1", { item: "i1" });
-
-    const again = host.created.at(-1) as FakeForm;
-    assert.equal(again.fields[0].key, "action");
-    await host.reply(again.id, "s1", { action: "unread" });
+    await host.reply(action.id, "s1", { action: "unread" });
     assert.deepEqual(changeCalls[1].change, { id: "i1", revision: 2, edit: 6, op: "unread" });
     assert.deepEqual(
         host.created.map((f) => f.fields[0].key),
-        ["item", "action", "item", "action", "item"],
+        ["item", "action", "item"],
     );
-    assert.match(host.created.at(-1)!.fields[0].description!, /Marked unread/);
-    assert.match(host.created.at(-1)!.title, /1 item/);
-    await host.cancelForm(host.created.at(-1)!.id);
+    assert.match(host.created[2].fields[0].description!, /Marked unread/);
+    assert.match(host.created[2].title, /1 item/);
+    await host.cancelForm(host.created[2].id);
     await host.emit("form.replied", { id: select.id, sessionID: "s1", answer: { item: "i1" } });
     await host.emit("session.viewed", { sessionID: "s1", idle: now });
     await host.run();
     assert(rows[0].unread);
     assert.equal(changeCalls.length, 2);
+});
+
+test("listing, abandoning a pick, view events, replacement, expiry and malformed replies are passive", async () => {
+    vi.useFakeTimers();
+    const { review, changeCalls } = makeReview({ view: () => view([row({ id: "a" })]), change: async () => true });
+    const host = await start(review);
+    hosts.push(host);
+    await host.run();
+    const first = host.created[0];
+    await host.emit("form.created", { form: first });
+    await host.emit("session.viewed", { sessionID: "s1", idle: Date.now() });
+    await host.emit("form.replied", { id: first.id, sessionID: "other", answer: { item: "a" } });
+    await host.cancelForm(first.id);
+    await host.reply(first.id, "s1", { item: "a" });
+    await host.run();
+    const replaced = host.created.at(-1)!;
+    await host.run();
+    await host.reply(replaced.id, "s1", { item: "a" });
+    const expired = host.created.at(-1)!;
+    await vi.advanceTimersByTimeAsync(INBOX_FORM_TTL_MS);
+    await host.reply(expired.id, "s1", { item: "a" });
+    for (const answer of [{ item: "a", action: "read" }, { item: "b" }, { item: ["a"] }, { item: "page:next" }]) {
+        await host.run();
+        await host.reply(host.created.at(-1)!.id, "s1", answer);
+    }
+    assert.deepEqual(changeCalls, []);
+    assert(host.created.every((f) => f.fields[0].key === "item"));
+});
+
+test("a failed, withdrawn, blocked or stale detail never acknowledges the selection", async () => {
+    for (const failure of [
+        "create",
+        "withdraw",
+        "permission",
+        "revise",
+        "optOut",
+        "lostTrust",
+        "edit",
+        "missing",
+        "abort",
+    ]) {
+        const current = row({ id: "a", preview: "Hello" });
+        let visible = true;
+        let writable = true;
+        const { review, changeCalls } = makeReview({
+            view: () => view(visible ? [current] : [], { writable }),
+            change: async () => true,
+        });
+        const { host, controller } = await startWithSignal(review);
+        await host.run();
+        const create = host.ctx.session.form.create;
+        host.ctx.session.form.create = async (input) => {
+            const result = await create(input);
+            if (failure === "withdraw") host.forms.clear();
+            if (failure === "permission") host.setPermissions([{ id: "real" }]);
+            if (failure === "revise") current.revision++;
+            if (failure === "edit") current.edit = 2;
+            if (failure === "optOut") delete current.preview;
+            if (failure === "lostTrust") writable = false;
+            if (failure === "missing") visible = false;
+            if (failure === "abort") controller.abort();
+            return result;
+        };
+        host.failCreate = failure === "create";
+        await host.reply(host.created[0].id, "s1", { item: "a" });
+        assert.deepEqual(changeCalls, [], failure);
+        assert.equal(host.forms.size, 0, failure);
+    }
+});
+
+test("a dismissal or genuine request while waiting for the store wins; a quick submitted Mark unread is retained", async () => {
+    for (const race of ["cancel", "permission", "form", "unread"]) {
+        const current = row({ id: "a" });
+        const committed: string[] = [];
+        let resume!: () => void;
+        const locked = new Promise<void>((resolve) => {
+            resume = resolve;
+        });
+        let waiting = false;
+        const { host } = await startWithSignal({
+            list: async () => view([{ ...current }]),
+            change: async (_, change, _expiresAt, canCommit) => {
+                waiting = true;
+                await locked;
+                if (canCommit && !(await canCommit())) return false;
+                assert.equal(change.edit, current.edit);
+                committed.push(change.op);
+                current.unread = change.op === "unread";
+                current.edit = current.edit! + 1;
+                return true;
+            },
+        });
+        await host.run();
+        await host.reply(host.created[0].id, "s1", { item: "a" });
+        assert(waiting);
+        const detail = host.created[1];
+        if (race === "cancel") await host.cancelForm(detail.id);
+        if (race === "permission") host.setPermissions([{ id: "real" }]);
+        if (race === "form") host.forms.set("real", { id: "real", sessionID: "s1", title: "Genuine", fields: [] });
+        if (race === "unread") await host.reply(detail.id, "s1", { action: "unread" });
+        resume();
+        await flush();
+        assert.deepEqual(committed, race === "unread" ? ["read", "unread"] : [], race);
+        assert(current.unread);
+        assert(!host.forms.has(detail.id));
+        if (race === "form") assert(host.forms.has("real"));
+    }
+});
+
+test("an unrelated read removes Next from Unread without taking away the current item's controls", async () => {
+    const current = row({ id: "a" });
+    const next = row({ id: "b" });
+    const { review, changeCalls } = makeReview({
+        view: ({ filter }) => view(filter === "all" ? [current, next] : [current, ...(next.unread ? [next] : [])]),
+        change: async () => true,
+    });
+    const host = createHost(review);
+    hosts.push(host);
+    const invalidate = await registerCommands(host.ctx, review, new AbortController().signal, testDisplay);
+    await host.run("first unread");
+    const detail = host.created[0];
+    next.unread = false;
+    next.edit = 1;
+    await invalidate!();
+    assert(host.forms.has(detail.id));
+    await host.reply(detail.id, "s1", { action: "next" });
+    assert.deepEqual(changeCalls, []);
 });
 
 test("Next opens only the named row, stays ordered through removals and never resolves a decision", async () => {
@@ -409,7 +541,7 @@ test("Next opens only the named row, stays ordered through removals and never re
     assert.match(first.fields[0].options!.find((o) => o.value === "next")!.description!, /LOCAL 42/);
     rows.splice(1, 0, row({ id: "arrival" }));
     await host.reply(first.id, "s1", { action: "next" });
-    assert(b.unread);
+    assert(!b.unread);
     assert(c.unread);
     await host.reply(host.created.at(-1)!.id, "s1", { action: "next" });
     const last = host.created.at(-1)!;
@@ -417,18 +549,97 @@ test("Next opens only the named row, stays ordered through removals and never re
     assert(!optionValues(last).includes("resolve"));
     assert.match(last.fields[0].description!, /source conversation/);
     await host.reply(last.id, "s1", { action: "back" });
-    assert.deepEqual(optionValues(host.created.at(-1)!), ["a", "arrival", "b", "c"]);
-    assert.equal(changeCalls.length, 0);
-    await host.reply(host.created.at(-1)!.id, "s1", { item: "c" });
-    const request = host.created.at(-1)!;
-    assert(optionValues(request).includes("read"));
-    await host.reply(request.id, "s1", { action: "read" });
+    assert.deepEqual(optionValues(host.created.at(-1)!), ["a", "arrival", "c"]);
     assert.deepEqual(
         changeCalls.map((c) => [c.change.id, c.change.op]),
-        [["c", "read"]],
+        [
+            ["a", "read"],
+            ["b", "read"],
+            ["c", "read"],
+        ],
     );
     assert.equal(a.action, "manual");
     assert.equal(c.action, "permission");
+});
+
+test("stale Next and partial-scope or untrusted selections have no read authority", async () => {
+    for (const writable of [true, false]) {
+        const rows = [row({ id: "hidden", edit: undefined }), row({ id: "other" })];
+        const { review, changeCalls } = makeReview({ view: () => view(rows, { writable }), change: async () => true });
+        const host = await start(review);
+        hosts.push(host);
+        await host.run();
+        await host.reply(host.created[0].id, "s1", { item: writable ? "hidden" : "other" });
+        const detail = host.created.at(-1)!;
+        assert.match(detail.fields[0].description!, /read-only/);
+        rows[1].revision++;
+        await host.reply(detail.id, "s1", { action: "next" });
+        assert.deepEqual(changeCalls, []);
+        assert.equal(host.forms.size, 0);
+    }
+});
+
+test("concurrent desktop edit wins the open race; a late submit cannot replace the winning receipt", async () => {
+    for (const winner of ["undo", "reply", "save"]) {
+        const current = row({ id: "a" });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const { review, changeCalls } = makeReview({
+            view: () => view([{ ...current }]),
+            change: async (_, change) => {
+                await gate;
+                if (change.revision !== current.revision || change.edit !== current.edit) return false;
+                current.unread = false;
+                return true;
+            },
+        });
+        const host = await start(review);
+        hosts.push(host);
+        await host.run();
+        await host.reply(host.created[0].id, "s1", { item: "a" });
+        assert.equal(changeCalls.length, 1);
+        const detail = host.created[1];
+        if (winner === "reply") current.revision++;
+        else if (winner === "undo") current.edit = 2;
+        else {
+            current.saved = true;
+            current.edit = 1;
+        }
+        release();
+        await flush();
+        assert(!host.forms.has(detail.id));
+        await host.reply(detail.id, "s1", { action: "unread" });
+        assert.equal(changeCalls.length, 1);
+        assert(current.unread);
+    }
+});
+
+test("Back after the final unread closes without a status form; a newer reply remains unread", async () => {
+    const current = row({ id: "a" });
+    const { review, changeCalls } = makeReview({
+        view: ({ filter }) => view(filter === "all" || current.unread ? [current] : []),
+        change: async (_, change) => {
+            current.unread = false;
+            current.edit = change.edit + 1;
+            return true;
+        },
+    });
+    const host = await start(review);
+    hosts.push(host);
+    await host.run("unread");
+    await host.reply(host.created[0].id, "s1", { item: "a" });
+    await host.reply(host.created[1].id, "s1", { action: "back" });
+    assert.equal(host.forms.size, 0);
+    assert.equal(host.created.length, 2);
+    await host.run("all");
+    await host.reply(host.created.at(-1)!.id, "s1", { item: "a" });
+    current.revision++;
+    current.unread = true;
+    await host.reply(host.created.at(-1)!.id, "s1", { action: "save" });
+    assert.equal(changeCalls.length, 1);
+    assert(current.unread);
 });
 
 test("cancelling a confirmation leaves the item unchanged", async () => {

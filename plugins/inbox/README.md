@@ -205,8 +205,8 @@ After a restart or eviction it requires the linked message ID itself.
 If the host only opens the conversation, anchors a different message, or
 cannot confirm the jump, the receipt stays unchanged. Items without a message
 link use the source conversation. The server checks the revision and edit again.
-Read-only rows, other filters, opening menus, moving selection, First/Next
-unread and browsing `/inbox` leave receipts alone. Reading a decision leaves it open.
+Read-only rows, other Rune filters, opening menus, moving selection and Rune's
+First/Next unread leave receipts alone. Reading a decision leaves it open.
 
 The list scrolls separately from the controls. Drag the scrollbar to seek,
 or use `Home` and `End` for the first and last row. Hover a time for the full
@@ -240,14 +240,30 @@ the start of the draft, then tap Send once if the command hasn't already run.
 For a view such as Saved, type `saved` after the chip before sending.
 **Typing or pasting `/inbox` alone sends a chat message to the agent.**
 
-Choose an item and submit to view its actions. **Back** returns to the list.
-**Next** opens the named item on the same page. Browsing is passive.
+**Open and read:** Choose an item in the list and submit it. On a trusted
+service this opens the item and marks that revision read. The first action
+is **Mark unread**. **Back** returns to the list. **Next** opens the
+specific item named beside it on this page. Dismissing the list leaves
+read states unchanged. Closing an item keeps its read state.
+
+The list shows a preview when available, otherwise the item type, plus state,
+conversation and a short time. Details show the full timestamp. With previews
+off, opening acknowledges the Inbox reference. To read the original message,
+open its conversation separately. Inbox never answers a request on your behalf.
+
+On [iOS 0.575.12](https://github.com/anomalyco/opencode-mobile/blob/d69d73fecc6e42e604935010a5dd6aa18b0e854f/ios/OpenCode/Composer/RequestDockView.swift#L606-L622),
+a tap updates the draft locally. Inbox receives the [submitted answer](https://github.com/anomalyco/opencode-mobile/blob/d69d73fecc6e42e604935010a5dd6aa18b0e854f/ios/OpenCode/Session/SessionFeature%2BRequests.swift#L232-L249).
+There is no event for a form appearing on screen. The plugin waits for a
+successful detail form and checks that it is pending or answered before
+saving the receipt. A [session view](https://github.com/anomalyco/opencode-mobile/blob/d69d73fecc6e42e604935010a5dd6aa18b0e854f/ios/OpenCode/Session/SessionFeature%2BRefresh.swift#L293-L329)
+carries the session and its idle timestamp. It cannot establish which
+message was visible. Opening a conversation directly leaves Inbox unchanged.
+These command rules apply to every client using native forms.
 
 OpenCode 2.6.7's installed plugin API provides native forms but no
 `RequestReviewView`/Show Review plugin action; internal desktop review actions
 do not expose a plugin control. Inbox therefore uses native forms rather than
-claiming that native sheet or direct message navigation exists. A source ID is
-a manual reference: open the conversation in the session list. If you dismissed
+claiming that native sheet or direct message navigation exists. If you dismissed
 autocomplete, delete the entire `/inb` token including the slash, then retype it.
 If the suggestion is still missing, clear the draft, fully quit and relaunch the
 app, then retry at the same server and directory. Switching away from the app
@@ -271,8 +287,10 @@ session, message or group IDs.
 `/inbox filter` offers Review, Unread, Open actions, Saved, Archived,
 Snoozed and All. When a view has more than 20 items, choose **Next page** or
 **Previous page** to browse up to 18 items at a time. The range shows where
-you are in that view. Each page loads the current list. To step one item at a time, use `/inbox first unread`
-and `/inbox next unread` (or replace `unread` with another view).
+you are in that view. Each page loads the current list. Listing, changing
+filters and paging leave receipts alone. `/inbox first unread` and
+`/inbox next unread` open details without a submitted item choice, so
+they keep **Mark read** as an explicit action.
 Forms expire after five minutes.
 Finish genuine requests first, then reopen Inbox.
 
@@ -286,7 +304,8 @@ permission or form must be settled at its source.
 ### Change or undo an item
 
 Use the controls beside an item in Rune, or submit an action in `/inbox`.
-Mark read, mark unread, save, unsave, snooze, unsnooze and restore take effect directly.
+Mark unread, save, unsave, snooze, unsnooze and restore take effect directly.
+Mark unread lasts until you deliberately open or mark the item read again.
 Archive, resolve and reopen ask for confirmation. Cancelling leaves that
 action unapplied. The refreshed list shows the result and count, or closes
 when the view is empty. Use `/inbox all` to find items that left Review,

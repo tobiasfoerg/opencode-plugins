@@ -372,7 +372,12 @@ export async function service(
 
     // The operator opts into trusting authenticated server access, including
     // privileged plugins. Neither the caller nor durable data can opt in.
-    async function apply(sessionID: string, input: Change, expiresAt = Infinity): Promise<boolean> {
+    async function apply(
+        sessionID: string,
+        input: Change,
+        expiresAt = Infinity,
+        canCommit?: () => Promise<boolean>,
+    ): Promise<boolean> {
         if (
             !trusted ||
             (!manage && !ids.has(sessionID)) ||
@@ -386,6 +391,7 @@ export async function service(
             if (!item || !item.entries.length || !item.entries.every((e) => visible(state, sessionID, e))) return false;
             for (const id of new Set([sessionID, ...item.entries.map((e) => e.source)]))
                 if (!(await allowed(id))) return false;
+            if (canCommit && !(await canCommit())) return false;
             const now = Date.now();
             return !signal.aborted && now < expiresAt && change(state, input, now);
         });

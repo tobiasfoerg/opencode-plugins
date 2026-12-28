@@ -111,7 +111,14 @@ export type Review = {
     subscription?: (input: SubscriptionInput, expiresAt?: number) => Promise<boolean>;
     list(query: Query): Promise<View>;
     // Omitted unless the operator explicitly trusts the single-owner server.
-    change?: (sessionID: string, change: Change, expiresAt?: number) => Promise<boolean>;
+    // Native opens can recheck their form after access checks, under the
+    // store lock. This local callback must never call back into the store.
+    change?: (
+        sessionID: string,
+        change: Change,
+        expiresAt?: number,
+        canCommit?: () => Promise<boolean>,
+    ) => Promise<boolean>;
     bulk?: (sessionID: string, input: Omit<BulkInput, "sessionID">, expiresAt?: number) => Promise<boolean>;
     undoBulk?: Review["bulk"];
 };
