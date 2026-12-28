@@ -317,7 +317,8 @@ test("registers /inbox and opens a generic, content-free item form without a pre
     assert.equal(form.fields[0]?.required, true);
     assert.equal(form.fields[0]?.default, undefined);
     assert.deepEqual(optionValues(form), ["i1"]);
-    assert.equal(form.fields[0]?.options?.[0]?.label, "1. Reply · Unread · this conversation · LOCAL 1");
+    assert.equal(form.fields[0]?.options?.[0]?.label, "1. Reply");
+    assert.equal(form.fields[0]?.options?.[0]?.description, "Unread · this conversation · LOCAL 1");
     const serialized = JSON.stringify(form);
     assert(!serialized.includes("SECRET"));
     assert(!serialized.includes("group-secret"));
@@ -327,61 +328,107 @@ test("registers /inbox and opens a generic, content-free item form without a pre
     assert.equal(changeCalls.length, 0);
 });
 
-test("selection creates an explicit action form, then submits bound revision, edit, and expiry", async () => {
+test("a submitted selection opens its bound action form passively; direct actions commit the bound revision", async () => {
     vi.useFakeTimers();
     const now = new Date("2026-01-02T00:00:00.000Z").getTime();
     vi.setSystemTime(now);
     let rows = [row({ id: "i1", revision: 2, edit: 5, unread: true })];
-    const { review, changeCalls } = makeReview({ view: () => view(rows), change: async () => true });
+    const { review, changeCalls } = makeReview({
+        view: () => view(rows),
+        change: async (_, change) => {
+            rows = [{ ...rows[0], unread: change.op === "unread", edit: change.edit + 1 }];
+            return true;
+        },
+    });
     const host = await start(review);
     hosts.push(host);
 
-    await host.run("");
+    await host.run("all");
     const select = host.created[0] as FakeForm;
+    assert.equal(select.fields[0].title, undefined);
+    assert.match(select.fields[0].description!, /Open an item/);
     await host.reply(select.id, "s1", { item: "i1" });
     assert.equal(changeCalls.length, 0);
 
     const action = host.created[1] as FakeForm;
     assert.equal(action.metadata?.kind, "inbox");
-    assert.deepEqual(optionValues(action), ["read", "save", "snooze", "archive", "done"]);
+    assert.deepEqual(optionValues(action), ["read", "back", "save", "snooze", "archive", "done"]);
     assert.equal(action.fields[0]?.default, undefined);
-    assert.match(action.fields[0]?.description ?? "", /From this conversation, received LOCAL 1\./);
-    assert.match(action.fields[0]?.description ?? "", /Nothing changes until you confirm/);
+    assert.equal(action.fields[0].description, "this conversation · LOCAL 1");
     assert(!host.forms.has(select.id));
     assert(host.forms.has(action.id));
 
-    rows = [row({ id: "i1", revision: 2, edit: 5, unread: true })];
     await host.reply(action.id, "s1", { action: "read" });
-    assert.equal(changeCalls.length, 0, "choosing an action must not commit before confirmation");
-    const confirm = host.created.at(-1) as FakeForm;
-    assert.equal(confirm.fields[0]?.key, "confirm");
-    assert.match(confirm.title, /Mark read\?/);
-    assert.match(confirm.fields[0]?.description ?? "", /Only this item changes/);
-    assert.match(confirm.fields[0]?.description ?? "", /Nothing has changed yet/);
-    assert.match(confirm.fields[0]?.description ?? "", /Cancel or dismiss this form to leave the item unchanged/);
-    assert.match(confirm.fields[0]?.description ?? "", /From this conversation, received LOCAL 1\./);
-    assert.deepEqual(
-        confirm.fields[0]?.options?.map((option) => [option.value, option.label]),
-        [
-            ["confirm", "Submit: Mark read"],
-            ["cancel", "Cancel — leave unchanged"],
-        ],
-    );
-    assert(!host.forms.has(action.id));
-    assert(host.forms.has(confirm.id));
-
-    await host.reply(confirm.id, "s1", { confirm: "confirm" });
     assert.deepEqual(changeCalls, [
         { sessionID: "s1", change: { id: "i1", revision: 2, edit: 5, op: "read" }, expiresAt: now + INBOX_FORM_TTL_MS },
     ]);
-    assert(!host.forms.has(confirm.id));
-    const result = host.created.at(-1) as FakeForm;
-    assert.equal(result.fields[0]?.key, "status");
-    assert.equal(result.title, "Inbox · Updated");
-    assert.match(result.fields[0]?.description ?? "", /Marked read\. 1 item in Review\./);
-    assert.deepEqual(optionValues(result), ["done"]);
-    await host.reply(result.id, "s1", { status: "done" });
-    assert.equal(changeCalls.length, 1);
+    const afterRead = host.created.at(-1) as FakeForm;
+    assert.equal(afterRead.fields[0].key, "item");
+    assert.match(afterRead.fields[0].description!, /Marked read/);
+    assert.match(afterRead.title, /1 item/);
+    await host.reply(afterRead.id, "s1", { item: "i1" });
+
+    const again = host.created.at(-1) as FakeForm;
+    assert.equal(again.fields[0].key, "action");
+    await host.reply(again.id, "s1", { action: "unread" });
+    assert.deepEqual(changeCalls[1].change, { id: "i1", revision: 2, edit: 6, op: "unread" });
+    assert.deepEqual(
+        host.created.map((f) => f.fields[0].key),
+        ["item", "action", "item", "action", "item"],
+    );
+    assert.match(host.created.at(-1)!.fields[0].description!, /Marked unread/);
+    assert.match(host.created.at(-1)!.title, /1 item/);
+    await host.cancelForm(host.created.at(-1)!.id);
+    await host.emit("form.replied", { id: select.id, sessionID: "s1", answer: { item: "i1" } });
+    await host.emit("session.viewed", { sessionID: "s1", idle: now });
+    await host.run();
+    assert(rows[0].unread);
+    assert.equal(changeCalls.length, 2);
+});
+
+test("Next opens only the named row, stays ordered through removals and never resolves a decision", async () => {
+    const a = row({ id: "a", action: "manual" });
+    const b = row({ id: "b", at: 42 });
+    const c = row({ id: "c", kind: "request", action: "permission", source: "s2" });
+    const rows = [a, b, c];
+    const { review, changeCalls } = makeReview({
+        view: ({ filter }) => view(rows.filter((r) => filter === "all" || r.unread || r.action)),
+        change: async (_, change) => {
+            const item = rows.find((r) => r.id === change.id)!;
+            item.edit = change.edit + 1;
+            item.unread = false;
+            return true;
+        },
+    });
+    const host = await start(review);
+    hosts.push(host);
+    await host.run();
+    await host.reply(host.created[0].id, "s1", { item: "a" });
+    const first = host.created.at(-1)!;
+    assert(optionValues(first).includes("resolve"));
+    assert.match(first.fields[0].options!.find((o) => o.value === "next")!.description!, /LOCAL 42/);
+    rows.splice(1, 0, row({ id: "arrival" }));
+    await host.reply(first.id, "s1", { action: "next" });
+    assert(b.unread);
+    assert(c.unread);
+    await host.reply(host.created.at(-1)!.id, "s1", { action: "next" });
+    const last = host.created.at(-1)!;
+    assert(!optionValues(last).includes("next"));
+    assert(!optionValues(last).includes("resolve"));
+    assert.match(last.fields[0].description!, /source conversation/);
+    await host.reply(last.id, "s1", { action: "back" });
+    assert.deepEqual(optionValues(host.created.at(-1)!), ["a", "arrival", "b", "c"]);
+    assert.equal(changeCalls.length, 0);
+    await host.reply(host.created.at(-1)!.id, "s1", { item: "c" });
+    const request = host.created.at(-1)!;
+    assert(optionValues(request).includes("read"));
+    await host.reply(request.id, "s1", { action: "read" });
+    assert.deepEqual(
+        changeCalls.map((c) => [c.change.id, c.change.op]),
+        [["c", "read"]],
+    );
+    assert.equal(a.action, "manual");
+    assert.equal(c.action, "permission");
 });
 
 test("cancelling a confirmation leaves the item unchanged", async () => {
@@ -404,7 +451,7 @@ test("cancelling a confirmation leaves the item unchanged", async () => {
 });
 
 test("forms use verified conversation names and localized item times without raw IDs", async () => {
-    const rows = [row({ id: "i1", source: "ses_source", revision: 2, edit: 5, unread: true, at: 12345 })];
+    const rows = [row({ id: "i1", source: "ses_source", revision: 2, edit: 5, unread: false, at: 12345 })];
     const names = { ses_source: "Project planning", ses_hidden: "Never show" };
     const { review, changeCalls } = makeReview({
         view: () => view(rows, { names }),
@@ -415,7 +462,7 @@ test("forms use verified conversation names and localized item times without raw
 
     await host.run("", "s1");
     const select = host.created[0] as FakeForm;
-    const label = select.fields[0]?.options?.[0]?.label ?? "";
+    const label = select.fields[0]?.options?.[0]?.description ?? "";
     assert.match(label, /Project planning/);
     assert.match(label, /LOCAL 12345/);
     assert.doesNotMatch(label, /ses_source|ses_hidden|Never show|1970-01-01/);
@@ -423,12 +470,12 @@ test("forms use verified conversation names and localized item times without raw
 
     await host.reply(select.id, "s1", { item: "i1" });
     const action = host.created.at(-1) as FakeForm;
-    assert.match(action.fields[0]?.description ?? "", /From Project planning, received LOCAL 12345\./);
+    assert.match(action.fields[0]?.description ?? "", /Project planning · LOCAL 12345/);
     assert.doesNotMatch(JSON.stringify(action), /ses_source|Never show/);
-    await host.reply(action.id, "s1", { action: "read" });
+    await host.reply(action.id, "s1", { action: "archive" });
     const confirm = host.created.at(-1) as FakeForm;
     assert.equal(confirm.fields[0]?.key, "confirm");
-    assert.match(confirm.fields[0]?.description ?? "", /From Project planning, received LOCAL 12345\./);
+    assert.match(confirm.fields[0]?.description ?? "", /Project planning · LOCAL 12345/);
     assert.doesNotMatch(JSON.stringify(confirm), /ses_source|Never show/);
     assert.equal(changeCalls.length, 0);
 });
@@ -477,8 +524,8 @@ test("manual follow-ups bind revision and edit; real requests cannot be resolved
     assert.deepEqual(changeCalls[0]?.change, { id: "i1", revision: 3, edit: 4, op: "resolve" });
     assert.equal(typeof changeCalls[0]?.expiresAt, "number");
     const result = host.created.at(-1) as FakeForm;
-    assert.equal(result.fields[0]?.key, "status");
-    await host.reply(result.id, "s1", { status: "done" });
+    assert.equal(result.fields[0]?.key, "item");
+    await host.cancelForm(result.id);
 
     const request = row({ id: "r1", revision: 1, edit: 0, kind: "request", action: "permission", unread: true });
     const second = makeReview({ view: () => view([request]), change: async () => true });
@@ -491,7 +538,7 @@ test("manual follow-ups bind revision and edit; real requests cannot be resolved
     assert(requestOptions.includes("done"));
     assert(!requestOptions.includes("resolve"));
     assert(!requestOptions.includes("reopen"));
-    assert.match(requestForm.fields[0]?.description ?? "", /real request/);
+    assert.match(requestForm.fields[0]?.description ?? "", /Answer this request in its source conversation/);
 
     await other.reply(requestForm.id, "s1", { action: "resolve" });
     assert.equal(second.changeCalls.length, 0);
@@ -499,11 +546,7 @@ test("manual follow-ups bind revision and edit; real requests cannot be resolved
     await other.run("first");
     const requestReadForm = other.created.at(-1) as FakeForm;
     await other.reply(requestReadForm.id, "s1", { action: "read" });
-    const requestConfirm = other.created.at(-1) as FakeForm;
-    assert.equal(requestConfirm.fields[0]?.key, "confirm");
-    assert.match(requestConfirm.fields[0]?.description ?? "", /This does not answer the request/);
-    assert.equal(second.changeCalls.length, 0);
-    await other.reply(requestConfirm.id, "s1", { confirm: "confirm" });
+    assert.equal(other.created.at(-1)!.fields[0].key, "item");
     assert.equal(second.changeCalls.length, 1);
     assert.equal(second.changeCalls[0]?.change.op, "read");
 });
@@ -613,7 +656,7 @@ test("page through every filtered choice in both directions without changing any
 });
 
 test("paging follows the displayed boundary across unrelated changes and binds actions to the later row", async () => {
-    const rows = Array.from({ length: 40 }, (_, i) => row({ id: `item_${i}`, saved: true, edit: i }));
+    const rows = Array.from({ length: 40 }, (_, i) => row({ id: `item_${i}`, saved: true, edit: i, unread: false }));
     const { review, changeCalls } = makeReview({
         view: () => view(rows),
         change: async (_, change) => {
@@ -639,19 +682,18 @@ test("paging follows the displayed boundary across unrelated changes and binds a
     assert(optionValues(host.created.at(-1)!).includes("item_20"));
     await host.reply(host.created.at(-1)!.id, "s1", { item: "item_18" });
     rows.shift(); // An unrelated removal above the page while reviewing its first item.
-    await host.reply(host.created.at(-1)!.id, "s1", { action: "unsave" });
+    const unsave = host.created.at(-1)!;
     assert.equal(changeCalls.length, 0);
-    const confirm = host.created.at(-1)!;
-    await host.reply(confirm.id, "s1", { confirm: "confirm" });
+    await host.reply(unsave.id, "s1", { action: "unsave" });
     assert.deepEqual(
         changeCalls.map((c) => c.change),
         [{ id: "item_18", revision: 1, edit: 18, op: "unsave" }],
     );
     const result = host.created.at(-1)!;
-    await host.reply(result.id, "s1", { status: pageChoice(result, "Back to Saved") });
+    assert.equal(result.fields[0].key, "item");
     assert(!optionValues(host.created.at(-1)!).includes("item_18"));
     assert.equal(optionValues(host.created.at(-1)!)[0], "item_19");
-    await host.reply(confirm.id, "s1", { confirm: "confirm" });
+    await host.reply(unsave.id, "s1", { action: "unsave" });
     assert.equal(changeCalls.length, 1);
 });
 
@@ -700,11 +742,8 @@ test("first and next step through a filter and wrap without writing", async () =
         const action = host.created.at(-1) as FakeForm;
         assert.equal(action.fields[0]?.key, "action");
         const before = changeCalls.length;
+        assert.equal(before, index);
         await host.reply(action.id, "s1", { action: "read" });
-        assert.equal(changeCalls.length, before, "action select alone must not write");
-        const confirm = host.created.at(-1) as FakeForm;
-        assert.equal(confirm.fields[0]?.key, "confirm");
-        await host.reply(confirm.id, "s1", { confirm: "confirm" });
         assert.equal(changeCalls.length, before + 1);
     }
     assert.deepEqual(
@@ -721,7 +760,7 @@ test("without review.change Inbox is read-only and never offers or accepts a wri
 
     await host.run("first");
     const action = host.created[0] as FakeForm;
-    assert.deepEqual(optionValues(action), ["done"]);
+    assert.deepEqual(optionValues(action), ["back", "done"]);
     assert.match(action.fields[0]?.description ?? "", /read-only/);
     assert(!JSON.stringify(action).includes("Mark read"));
     assert(!JSON.stringify(action).includes("Resolve follow-up"));
@@ -762,10 +801,13 @@ test("reversible controls submit bound revision and edit; snooze lasts one hour;
         assert.equal(options.includes("resolve"), op === "resolve");
         assert.equal(options.includes("reopen"), op === "reopen");
         await host.reply(form.id, "s1", { action: op });
-        assert.equal(changeCalls.length, index, "selecting the action must not commit it");
-        const confirm = host.created.at(-1) as FakeForm;
-        assert.equal(confirm.fields[0]?.key, "confirm");
-        await host.reply(confirm.id, "s1", { confirm: "confirm" });
+        if (["archive", "resolve", "reopen"].includes(op)) {
+            assert.equal(changeCalls.length, index);
+            const confirm = host.created.at(-1)!;
+            assert.equal(confirm.fields[0].key, "confirm");
+            await host.reply(confirm.id, "s1", { confirm: "confirm" });
+        }
+        assert.equal(host.created.at(-1)!.fields[0].key, "item");
 
         const call = changeCalls.at(-1);
         assert(call);
@@ -825,7 +867,7 @@ test("writes require review.change, view.writable true, and a valid non-negative
         hosts.push(host);
         await host.run("first");
         const form = host.created[0] as FakeForm;
-        assert.deepEqual(optionValues(form), ["done"]);
+        assert.deepEqual(optionValues(form), ["back", "done"]);
         assert.match(form.fields[0]?.description ?? "", /read-only/);
         await host.reply(form.id, "s1", { action: "read" });
         assert.equal(harness.changeCalls.length, 0);
@@ -858,10 +900,6 @@ test("forged and state-invalid actions are rejected without writing", async () =
     await host.run("first");
     const valid = host.created.at(-1) as FakeForm;
     await host.reply(valid.id, "s1", { action: "unsave" });
-    assert.equal(changeCalls.length, 0);
-    const confirm = host.created.at(-1) as FakeForm;
-    assert.equal(confirm.fields[0]?.key, "confirm");
-    await host.reply(confirm.id, "s1", { confirm: "confirm" });
     assert.equal(changeCalls.length, 1);
     assert.deepEqual(changeCalls[0]?.change, { id: "i1", revision: 2, edit: 5, op: "unsave" });
 });
@@ -912,7 +950,7 @@ test("stale revision, edit, writability change, or missing row rejects the commi
         writableView = true;
         await host.run("first");
         const form = host.created.at(-1) as FakeForm;
-        await host.reply(form.id, "s1", { action: "read" });
+        await host.reply(form.id, "s1", { action: "archive" });
         const confirm = host.created.at(-1) as FakeForm;
         assert.equal(confirm.fields[0]?.key, "confirm");
         mutate();
@@ -925,8 +963,6 @@ test("stale revision, edit, writability change, or missing row rejects the commi
     await host.run("first");
     const form = host.created.at(-1) as FakeForm;
     await host.reply(form.id, "s1", { action: "read" });
-    const confirm = host.created.at(-1) as FakeForm;
-    await host.reply(confirm.id, "s1", { confirm: "confirm" });
     assert.equal(changeCalls.length, 1);
     assert.deepEqual(changeCalls[0]?.change, { id: "i1", revision: 2, edit: 5, op: "read" });
 });
@@ -1075,7 +1111,7 @@ test("cancelled, wrong-session, replayed, and expired forms cannot change state"
     vi.setSystemTime(new Date("2026-01-01T00:20:00.000Z"));
     await host.run("first");
     const replay = host.created.at(-1) as FakeForm;
-    await host.reply(replay.id, "s1", { action: "read" });
+    await host.reply(replay.id, "s1", { action: "archive" });
     await host.emit("form.replied", { id: replay.id, sessionID: "s1", answer: { action: "save" } });
     const confirm = host.created.at(-1) as FakeForm;
     assert.equal(confirm.fields[0]?.key, "confirm");
@@ -1083,7 +1119,7 @@ test("cancelled, wrong-session, replayed, and expired forms cannot change state"
     await host.reply(confirm.id, "s1", { confirm: "confirm" });
     await host.emit("form.replied", { id: confirm.id, sessionID: "s1", answer: { confirm: "confirm" } });
     assert.equal(changeCalls.length, 1);
-    assert.equal(changeCalls[0]?.change.op, "read");
+    assert.equal(changeCalls[0]?.change.op, "archive");
 });
 
 test("session deletion cleans only that session's Inbox forms", async () => {
@@ -1189,9 +1225,6 @@ test("errors are generic, cleanup completes, and the watcher stays alive", async
     await third.run("first");
     const action = third.created[0] as FakeForm;
     await third.reply(action.id, "s1", { action: "read" });
-    const confirm = third.created.at(-1) as FakeForm;
-    assert.equal(confirm.fields[0]?.key, "confirm");
-    await third.reply(confirm.id, "s1", { confirm: "confirm" });
     assert.equal(failingChange.changeCalls.length, 1);
     const failed = third.created.at(-1) as FakeForm;
     assert.equal(failed.fields[0]?.key, "status");
@@ -1227,10 +1260,9 @@ test("/inbox enable and disable use standalone explicit confirmation forms bound
     assert.deepEqual(optionValues(form), ["enable", "cancel"]);
     assert.deepEqual(
         form.fields[0]?.options?.map((option) => option.label),
-        ["Submit: Enable catch-up", "Cancel — leave unchanged"],
+        ["Enable catch-up", "Cancel"],
     );
-    assert.match(form.fields[0]?.description ?? "", /Nothing has changed yet/);
-    assert.match(form.fields[0]?.description ?? "", /dismissing this form leaves subscriptions unchanged/);
+    assert.match(form.fields[0]?.description ?? "", /collect new replies/);
     assert.match(form.title, /Enable/);
     assert(!JSON.stringify(form).includes("SECRET"));
 
@@ -1254,6 +1286,7 @@ test("/inbox enable and disable use standalone explicit confirmation forms bound
     await host.run("disable");
     const disableForm = host.created.at(-1) as FakeForm;
     assert.deepEqual(optionValues(disableForm), ["disable", "cancel"]);
+    assert.match(disableForm.fields[0].description!, /remove them from Inbox.*original conversation stays intact/);
     assert.match(disableForm.title, /Disable/);
     await host.reply(disableForm.id, "s1", { confirm: "disable" });
     assert.deepEqual(harness.subscriptionCalls.at(-1), {
@@ -1413,7 +1446,7 @@ test("default filter omission and snooze preferences are honored on /inbox and a
     vi.useFakeTimers();
     const now = new Date("2026-01-06T00:00:00.000Z").getTime();
     vi.setSystemTime(now);
-    const rows = [row({ id: "i1", revision: 3, edit: 2, unread: true })];
+    const rows = [row({ id: "i1", revision: 3, edit: 2, unread: false, saved: true })];
     const preferences: Preferences = {
         defaultFilter: "saved",
         snoozeMinutes: 15,
@@ -1429,17 +1462,13 @@ test("default filter omission and snooze preferences are honored on /inbox and a
     const select = host.created[0] as FakeForm;
     assert.match(select.title, /Saved/);
     await host.reply(select.id, "s1", { item: "i1" });
-    assert.deepEqual(harness.listCalls[1], { sessionID: "s1" });
+    assert.deepEqual(harness.listCalls[1], { sessionID: "s1", filter: "saved" });
     const action = host.created[1] as FakeForm;
     assert.equal(
         action.fields[0]?.options?.find((option) => option.value === "snooze")?.label,
         "Snooze for 15 minutes",
     );
     await host.reply(action.id, "s1", { action: "snooze" });
-    assert.equal(harness.changeCalls.length, 0);
-    const confirm = host.created.at(-1) as FakeForm;
-    assert.equal(confirm.fields[0]?.key, "confirm");
-    await host.reply(confirm.id, "s1", { confirm: "confirm" });
     assert.equal(harness.changeCalls.length, 1);
     assert.deepEqual(harness.changeCalls[0]?.change, {
         id: "i1",
@@ -1450,11 +1479,11 @@ test("default filter omission and snooze preferences are honored on /inbox and a
     });
     assert.equal(harness.changeCalls[0]?.expiresAt, now + INBOX_FORM_TTL_MS);
     const result = host.created.at(-1) as FakeForm;
-    assert.equal(result.fields[0]?.key, "status");
+    assert.equal(result.fields[0]?.key, "item");
     assert.match(result.fields[0]?.description ?? "", /Snoozed\./);
     assert.match(result.fields[0]?.description ?? "", /Until LOCAL /);
-    await host.reply(result.id, "s1", { status: "done" });
-    assert(harness.listCalls.every((query) => !Object.hasOwn(query, "filter")));
+    await host.cancelForm(result.id);
+    assert(harness.listCalls.slice(1).every((query) => query.filter === "saved"));
 
     const preferences2: Preferences = {
         ...preferences,
@@ -1471,10 +1500,7 @@ test("default filter omission and snooze preferences are honored on /inbox and a
     const form = other.created[0] as FakeForm;
     assert.equal(form.fields[0]?.options?.find((option) => option.value === "snooze")?.label, "Snooze for 5 minutes");
     await other.reply(form.id, "s1", { action: "snooze" });
-    assert.equal(second.changeCalls.length, 0);
-    const secondConfirm = other.created.at(-1) as FakeForm;
-    assert.equal(secondConfirm.fields[0]?.key, "confirm");
-    await other.reply(secondConfirm.id, "s1", { confirm: "confirm" });
+    assert.equal(second.changeCalls.length, 1);
     assert.deepEqual(second.changeCalls[0]?.change, {
         id: "i1",
         revision: 3,
@@ -1482,7 +1508,7 @@ test("default filter omission and snooze preferences are honored on /inbox and a
         op: "snooze",
         until: now + 5 * 60_000,
     });
-    assert(second.listCalls.every((query) => !Object.hasOwn(query, "filter")));
+    assert.equal(second.listCalls.at(-1)?.filter, "unread");
 
     await other.run("archived");
     assert.deepEqual(second.listCalls.at(-1), { sessionID: "s1", filter: "archived" });
@@ -1500,7 +1526,9 @@ test("timestamps combine localized absolute and relative time using the supplied
     });
     hosts.push(springHost);
     await springHost.run("");
-    const springLabel = springHost.created[0]?.fields[0]?.options?.[0]?.label ?? "";
+    assert.match(springHost.created[0].fields[0].options![0].description!, / · 1h$/);
+    await springHost.reply(springHost.created[0].id, "s1", { item: "spring" });
+    const springLabel = springHost.created[1].fields[0].description!;
     assert.match(springLabel, /Mar 8, 2026, 1:30 AM \(1 hour ago\)/);
 
     // US fall-back: both instants show 01:30 locally, but are one real hour apart.
@@ -1514,7 +1542,9 @@ test("timestamps combine localized absolute and relative time using the supplied
     });
     hosts.push(fallHost);
     await fallHost.run("");
-    const fallLabel = fallHost.created[0]?.fields[0]?.options?.[0]?.label ?? "";
+    assert.match(fallHost.created[0].fields[0].options![0].description!, / · 1h$/);
+    await fallHost.reply(fallHost.created[0].id, "s1", { item: "fall" });
+    const fallLabel = fallHost.created[1].fields[0].description!;
     assert.match(fallLabel, /Nov 1, 2026, 1:30 AM \(1 hour ago\)/);
 
     // German locale and Europe/Berlin zone stay deterministic.
@@ -1528,7 +1558,9 @@ test("timestamps combine localized absolute and relative time using the supplied
     });
     hosts.push(deHost);
     await deHost.run("");
-    const deLabel = deHost.created[0]?.fields[0]?.options?.[0]?.label ?? "";
+    assert.match(deHost.created[0].fields[0].options![0].description!, / · 2h$/);
+    await deHost.reply(deHost.created[0].id, "s1", { item: "de" });
+    const deLabel = deHost.created[1].fields[0].description!;
     assert.match(deLabel, /24\. Dez\. 2026, 15:15 \(vor 2 Stunden\)/);
 
     // Relative formatting handles future times and bad values without throwing.
@@ -1554,8 +1586,6 @@ test("snoozed result discloses localized absolute and relative until time", asyn
     await host.run("first");
     const action = host.created.at(-1) as FakeForm;
     await host.reply(action.id, "s1", { action: "snooze" });
-    const confirm = host.created.at(-1) as FakeForm;
-    await host.reply(confirm.id, "s1", { confirm: "confirm" });
     const result = host.created.at(-1) as FakeForm;
     assert.match(result.fields[0]?.description ?? "", /Until Dec 24, 2026, 3:15 PM \(in 1 hour\)\./);
 });
@@ -1580,7 +1610,7 @@ test("duplicate, long and missing authoritative names stay distinct and are neve
 
     await host.run("");
     const form = host.created[0] as FakeForm;
-    const labels = form.fields[0]?.options?.map((option) => option.label ?? "") ?? [];
+    const labels = form.fields[0]?.options?.map((option) => option.description ?? "") ?? [];
     assert.match(labels[0] ?? "", /Same title \(1 of 2\)/);
     assert.match(labels[1] ?? "", /Same title \(2 of 2\)/);
     assert.match(labels[2] ?? "", /another conversation/);
@@ -1596,7 +1626,7 @@ test("optional preview is displayed first, bounded and redacted, and private fie
     const boundedPreview = extractPreview(longPreview);
     assert(boundedPreview && Array.from(boundedPreview).length <= 90 && boundedPreview.endsWith("…"));
     const first = {
-        ...row({ id: "i1", source: "ses_a", message: "msg-secret-anchor" }),
+        ...row({ id: "i1", source: "ses_a", message: "msg-secret-anchor", unread: false }),
         text: "SECRET TEXT",
         group: "group-secret",
         preview: longPreview,
@@ -1622,9 +1652,12 @@ test("optional preview is displayed first, bounded and redacted, and private fie
     await host.run("");
     const select = host.created[0] as FakeForm;
     const labels = select.fields[0]?.options?.map((option) => option.label ?? "") ?? [];
-    assert(labels[0]?.startsWith(`1. ${boundedPreview} · Reply · Unread · Linked source message · Project alpha · `));
-    assert(labels[1]?.startsWith("2. Other visible preview · Reply · Unread · Project beta · "));
-    assert(labels[2]?.startsWith("3. Reply · Unread · another conversation · "));
+    assert.equal(labels[0], `1. ${boundedPreview}`);
+    assert.equal(labels[1], "2. Other visible preview");
+    assert.equal(labels[2], "3. Reply");
+    assert.match(select.fields[0].options![0].description!, /Read · Project alpha/);
+    assert.match(select.fields[0].options![1].description!, /Unread · Project beta/);
+    assert.match(select.fields[0].options![2].description!, /Unread · another conversation/);
     assert(!labels[0]?.includes("detail detail detail detail detail detail detail detail detail detail detail detail"));
     assert(!labels.some((label) => label.includes("hunter2")));
     const selectJson = JSON.stringify(select);
@@ -1637,13 +1670,12 @@ test("optional preview is displayed first, bounded and redacted, and private fie
     await host.reply(select.id, "s1", { item: "i1" });
     const action = host.created.at(-1) as FakeForm;
     const actionDescription = action.fields[0]?.description ?? "";
-    assert(actionDescription.startsWith(`Item: ${boundedPreview}.`));
-    assert.match(actionDescription, /Linked to a source message\./);
+    assert(actionDescription.startsWith(`${boundedPreview}\nProject alpha`));
     assert(!JSON.stringify(action).includes("Other visible preview"));
     assert(!JSON.stringify(action).includes("SECRET"));
     assert(!JSON.stringify(action).includes("msg-secret-anchor"));
 
-    await host.reply(action.id, "s1", { action: "read" });
+    await host.reply(action.id, "s1", { action: "archive" });
     const confirm = host.created.at(-1) as FakeForm;
     assert.equal(confirm.fields[0]?.key, "confirm");
     const confirmJson = JSON.stringify(confirm);
@@ -1729,7 +1761,7 @@ test("preview opt-out withdraws pending item, action and confirmation forms even
         const invalidate = await registerCommands(host.ctx, review, new AbortController().signal, testDisplay);
         assert(invalidate);
         await host.run(stage === "item" ? "" : "first");
-        if (stage === "confirm") await host.reply(host.created[0].id, "s1", { action: "read" });
+        if (stage === "confirm") await host.reply(host.created[0].id, "s1", { action: "archive" });
         const form = host.created.at(-1)!;
         assert.equal(form.fields[0].key, stage);
         assert.match(JSON.stringify(form), /Synthetic preview/);
@@ -1770,10 +1802,10 @@ test("preview privacy follows fresh view rows: removed previews and rows do not 
 
     await host.run("first");
     const action = host.created[0] as FakeForm;
-    assert.match(action.fields[0]?.description ?? "", /^Item: First preview\./);
-    await host.reply(action.id, "s1", { action: "read" });
+    assert.match(action.fields[0]?.description ?? "", /^First preview\n/);
+    await host.reply(action.id, "s1", { action: "archive" });
     const confirm = host.created.at(-1) as FakeForm;
-    assert.match(confirm.fields[0]?.description ?? "", /^Item: First preview\./);
+    assert.match(confirm.fields[0]?.description ?? "", /^First preview ·/);
 
     current = { ...row({ id: "i1", source: "ses_a", revision: 3, edit: 6 }) };
     const before = host.created.length;
