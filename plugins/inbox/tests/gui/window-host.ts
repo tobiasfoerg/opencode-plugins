@@ -265,7 +265,34 @@ export function emptyView(rows: InboxRow[] = []): InboxView {
     return { enabled: true, gap: false, rows };
 }
 
-export function createWindowHost(setup: (ctx: unknown) => void): MockWindowHost {
+export function disclosureStore() {
+    const Changed = signal<[boolean]>();
+    let saved = true;
+    const writes: boolean[] = [];
+    return {
+        writes,
+        Value(name: string, initial: boolean) {
+            assert.equal(name, "sidebarAttentionExpanded");
+            assert.equal(initial, true);
+            return {
+                Get: () => saved,
+                Changed,
+                Version: () => Changed.Version(),
+                Set(value: boolean) {
+                    assert.equal(typeof value, "boolean");
+                    writes.push(value);
+                    saved = value;
+                    Changed.Fire(value);
+                },
+            };
+        },
+    };
+}
+
+export function createWindowHost(
+    setup: (ctx: unknown) => void,
+    store?: ReturnType<typeof disclosureStore>,
+): MockWindowHost {
     const calls: RpcCall[] = [];
     const commands: Record<string, MockCommand> = {};
     const signals: MockSignal[] = [];
@@ -313,12 +340,13 @@ export function createWindowHost(setup: (ctx: unknown) => void): MockWindowHost 
             directory: "/repo",
             active: true,
             placement: "side",
-            width: 320,
+            width: 390,
             height: 640,
         },
     };
 
     const services = {
+        Store: store,
         Servers: {
             Current: () => state.server,
             Changed: serversChanged,

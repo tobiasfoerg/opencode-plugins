@@ -1,4 +1,4 @@
-import type { Query } from "./types.ts";
+import type { BulkInput, Query } from "./types.ts";
 import { extractPreview } from "./preview.ts";
 import {
     sanitizeView,
@@ -73,6 +73,7 @@ export function connect(ctx: WindowContext) {
     const Dialog = optionalService<DialogService>(ctx, "Dialog");
     const Menu = optionalService<MenuService>(ctx, "Menu");
     const I18n = optionalService<ClientI18n>(ctx, "I18n");
+    const Store = optionalService<StoreService>(ctx, "Store");
     const current = () => Servers.Current() || "local";
 
     async function list(query: Query, target: string, directory: string): Promise<InboxView> {
@@ -91,8 +92,8 @@ export function connect(ctx: WindowContext) {
     }
 
     async function appliedReply(
-        method: "change" | "preferences" | "subscription",
-        input: ChangeInput | PreferencesInput | SubscriptionInput,
+        method: "change" | "bulk" | "undoBulk" | "preferences" | "subscription",
+        input: ChangeInput | BulkInput | PreferencesInput | SubscriptionInput,
         target: string,
         directory: string,
     ): Promise<boolean> {
@@ -113,12 +114,17 @@ export function connect(ctx: WindowContext) {
 
     const change = (input: ChangeInput, target: string, directory: string) =>
         appliedReply("change", input, target, directory);
+    const bulk = (input: BulkInput, target: string, directory: string) =>
+        appliedReply("bulk", input, target, directory);
+    const undoBulk = (input: BulkInput, target: string, directory: string) =>
+        appliedReply("undoBulk", input, target, directory);
     const preferences = (input: PreferencesInput, target: string, directory: string) =>
         appliedReply("preferences", input, target, directory);
     const subscription = (input: SubscriptionInput, target: string, directory: string) =>
         appliedReply("subscription", input, target, directory);
 
     return {
+        Store,
         Server,
         Servers,
         Sessions,
@@ -132,6 +138,8 @@ export function connect(ctx: WindowContext) {
         current,
         list,
         change,
+        bulk,
+        undoBulk,
         preferences,
         subscription,
     };

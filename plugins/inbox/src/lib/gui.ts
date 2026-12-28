@@ -1,6 +1,6 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
-import type { Filter, Query } from "./types.ts";
+import type { BulkInput, Filter, Query } from "./types.ts";
 import { formatLocalTime, itemCount, sessionLabel } from "./format.ts";
 import { connect, safePreview, unavailable } from "./gui-client.ts";
 import {
@@ -34,17 +34,24 @@ import {
     type SubscriptionOp,
 } from "./gui-rows.ts";
 import { jumpToRow, navigationMessage } from "./gui-nav.ts";
+import { listScroll } from "./gui-scroll.ts";
 
 const panelId = "inbox";
 const settingsId = "inbox";
 const offline = "The server connection is offline. Reconnect and reload Inbox.";
 const SIDEBAR_ATTENTION_LIMIT = 3;
+const SIDEBAR_ROW = 28;
+const SIDEBAR_GAP = 3;
+const SIDEBAR_HEAD = 32 + 8 + SIDEBAR_ROW;
+const SIDEBAR_BODY = SIDEBAR_ATTENTION_LIMIT * (SIDEBAR_ROW + SIDEBAR_GAP);
 const SIDEBAR_LABEL_FONT = Object.freeze({ size: 13, weight: 440, lineHeight: 16, tracking: -0.04 });
 const SIDEBAR_META_FONT = Object.freeze({ size: 11, weight: 440, lineHeight: 16 });
 const primaryFilters = ["review", "unread", "saved", "all"] as const;
 type PrimaryFilter = (typeof primaryFilters)[number];
 const overflowFilters = ["actions", "snoozed", "archived"] as const;
 const rowKeys = [
+    "Home",
+    "End",
     "ArrowDown",
     "ArrowUp",
     "j",
@@ -171,7 +178,7 @@ function computeCounts(rows: readonly InboxRow[], now = Date.now()): Partial<Rec
     return result;
 }
 
-function groupRows(rows: readonly InboxRow[], now = Date.now()): RowGroup[] {
+function groupRows(rows: readonly InboxRow[], oldest: boolean, now = Date.now()): RowGroup[] {
     const attention: InboxRow[] = [];
     const today: InboxRow[] = [];
     const yesterday: InboxRow[] = [];
@@ -187,10 +194,17 @@ function groupRows(rows: readonly InboxRow[], now = Date.now()): RowGroup[] {
         else earlier.push(item);
     }
     const groups: RowGroup[] = [];
-    if (attention.length) groups.push({ key: "attention", label: "Needs attention", rows: attention });
     if (today.length) groups.push({ key: "today", label: "Today", rows: today });
     if (yesterday.length) groups.push({ key: "yesterday", label: "Yesterday", rows: yesterday });
     if (earlier.length) groups.push({ key: "earlier", label: "Earlier", rows: earlier });
+    if (oldest) groups.reverse();
+    if (attention.length) groups.unshift({ key: "attention", label: "Needs attention", rows: attention });
+    for (const group of groups) {
+        group.rows.sort((a, b) => {
+            if (group.key === "attention" && !!a.action !== !!b.action) return a.action ? -1 : 1;
+            return oldest ? a.at - b.at : b.at - a.at;
+        });
+    }
     return groups;
 }
 
@@ -206,13 +220,21 @@ export default plugin.defineWindow((ctx) => {
         Tabs,
         Menu,
         I18n,
+        Store,
         current,
         list,
         change,
+        bulk,
+        undoBulk,
         preferences,
         subscription,
     } = connect(ctx);
     const changed = ctx.CreateSignal();
+    const scrolled = ctx.CreateSignal();
+    const scroll = listScroll(
+        () => scrolled.Fire(),
+        (id) => Layout.Focus(`open-${id}`),
+    );
 
     let active: ActiveContext | undefined;
     let view: InboxView | undefined;
@@ -228,30 +250,55 @@ export default plugin.defineWindow((ctx) => {
     let request = 0;
     let cursorId = "";
     let selectedId = "";
+    let oldest = false;
     let anchor: string | null = null;
     let sidebar: SidebarContext | undefined;
     let sidebarUnread = 0;
-    let sidebarStale = false;
+    let sidebarFailed = false;
+    let sidebarGeneration = 0;
     let sidebarAttention: InboxRow[] = [];
     let sidebarAttentionCount = 0;
+    let sidebarView: InboxView | undefined;
+    let sidebarAttentionExpanded = true;
     let sidebarNames: Record<string, string> | undefined;
     let sidebarRequest = 0;
     let allSnapshot: { key: string; result: InboxView } | undefined;
     let allInFlight: { key: string; promise: Promise<InboxView> } | undefined;
     let gapExpanded = false;
 
+    // The only shared UI state. Read synchronously before the first render so
+    // restoring a folded section never shifts the actions below it.
+    let disclosure: StoreValue<boolean> | undefined;
+    function setExpanded(expanded: boolean) {
+        if (expanded === sidebarAttentionExpanded) return;
+        sidebarAttentionExpanded = expanded;
+        sidebarGeneration++;
+        changed.Fire();
+    }
+    try {
+        disclosure = Store?.Value("sidebarAttentionExpanded", true);
+        sidebarAttentionExpanded = disclosure?.Get() !== false;
+        disclosure?.Changed.Connect((value) => {
+            if (typeof value === "boolean") setExpanded(value);
+        });
+    } catch {
+        disclosure = undefined;
+    }
+
     function clearListCache() {
         allSnapshot = undefined;
         allInFlight = undefined;
     }
 
-    function hideSidebarDetails() {
+    function hideSidebarDetails(failed = false) {
         sidebarRequest++;
         clearListCache();
-        sidebarStale = true;
+        sidebarFailed = failed;
+        sidebarUnread = 0;
         sidebarAttention = [];
         sidebarNames = undefined;
         sidebarAttentionCount = 0;
+        sidebarView = undefined;
     }
 
     function fetchAll(context: SidebarContext): Promise<InboxView> {
@@ -276,11 +323,12 @@ export default plugin.defineWindow((ctx) => {
     function applySidebarView(context: SidebarContext, result: InboxView): boolean {
         if (!sidebar || sidebar.key !== context.key) return false;
         if (result.unavailable === true) {
-            hideSidebarDetails();
+            hideSidebarDetails(true);
             return true;
         }
         sidebarRequest++;
-        sidebarStale = false;
+        sidebarFailed = false;
+        sidebarView = result;
         if (!result.enabled) {
             sidebarUnread = 0;
             sidebarAttention = [];
@@ -289,7 +337,11 @@ export default plugin.defineWindow((ctx) => {
             return true;
         }
         const now = Date.now();
-        const attention = result.rows.filter((row) => rowNeedsAttention(row, now));
+        const attention = groupRows(
+            result.rows.filter((row) => rowNeedsAttention(row, now)),
+            false,
+            now,
+        ).flatMap((group) => group.rows);
         sidebarUnread = result.rows.filter((row) => rowMatchesFilter(row, "unread", now)).length;
         sidebarAttention = attention.slice(0, SIDEBAR_ATTENTION_LIMIT);
         sidebarAttentionCount = attention.length;
@@ -436,6 +488,8 @@ export default plugin.defineWindow((ctx) => {
                 if (stale()) return;
                 view = result;
                 loading = false;
+                if (!result.rows.some((row) => row.id === selectedId)) selectedId = "";
+                if (!result.rows.some((row) => row.id === cursorId)) cursorId = "";
                 if (result.enabled && result.unavailable !== true) {
                     if (!fetchCounts) {
                         catalog = result.rows.slice();
@@ -455,7 +509,7 @@ export default plugin.defineWindow((ctx) => {
                                 applySidebarView(context, countResult);
                             }
                         } catch {
-                            if (!stale() && sidebar?.key === context.key) hideSidebarDetails();
+                            if (!stale() && sidebar?.key === context.key) hideSidebarDetails(true);
                         }
                     }
                 } else {
@@ -466,7 +520,7 @@ export default plugin.defineWindow((ctx) => {
                 done?.(view);
             } catch (e) {
                 if (stale()) return;
-                if (sidebar?.key === context.key) hideSidebarDetails();
+                if (sidebar?.key === context.key) hideSidebarDetails(true);
                 view = undefined;
                 catalog = [];
                 counts = {};
@@ -487,6 +541,7 @@ export default plugin.defineWindow((ctx) => {
         cursorId = "";
         selectedId = "";
         gapExpanded = false;
+        scroll.reset();
         try {
             anchor = Timeline?.ActiveMessage?.() ?? null;
         } catch {
@@ -509,7 +564,7 @@ export default plugin.defineWindow((ctx) => {
     function refreshSidebar(context: SidebarContext) {
         // While the panel is active for this exact context, its reload fetches
         // the authoritative all-rows view and publishes both surfaces together.
-        if (active && active.key === context.key && current() === context.target) return;
+        if (active?.key === context.key && (loading || writing)) return;
         const token = ++sidebarRequest;
         task.spawn(async () => {
             try {
@@ -518,38 +573,49 @@ export default plugin.defineWindow((ctx) => {
                 if (applySidebarView(context, result)) changed.Fire();
             } catch {
                 if (token !== sidebarRequest || sidebar?.key !== context.key) return;
-                hideSidebarDetails();
+                hideSidebarDetails(true);
                 changed.Fire();
             }
         });
     }
 
     function refreshRoutedSidebar(context: ActiveContext) {
-        if (sidebar && sidebar.target === context.target) refreshSidebar(sidebar);
+        if (sidebar && sidebar.target === context.target && sidebar.key !== context.key) refreshSidebar(sidebar);
+    }
+
+    function stillRouted(context: SidebarContext) {
+        const route = Sessions.Routed();
+        return (
+            sidebar === context &&
+            route?.id === context.sessionID &&
+            route.serverId === context.target &&
+            (route.directory ?? "") === context.directory
+        );
     }
 
     function syncSidebar(target: string, sessionID: string, directory: string) {
         const key = sessionID ? `${target}\u0000${sessionID}\u0000${directory}` : "";
         if ((sidebar?.key ?? "") === key) return;
+        sidebarGeneration++;
         sidebarRequest++;
-        clearListCache();
+        if (active?.key !== key) clearListCache();
+        sidebarFailed = false;
         sidebarUnread = 0;
         sidebarAttention = [];
         sidebarAttentionCount = 0;
         sidebarNames = undefined;
+        sidebarView = undefined;
         sidebar = key ? { key, target, sessionID, directory } : undefined;
-        if (sidebar) refreshSidebar(sidebar);
+        if (!sidebar) return;
+        if (allSnapshot?.key === key) applySidebarView(sidebar, allSnapshot.result);
+        else if (active?.key === key && (error || view?.unavailable)) sidebarFailed = true;
+        else if (active?.key === key && view?.enabled === false) applySidebarView(sidebar, view);
+        else refreshSidebar(sidebar);
     }
 
     function resetSidebar() {
         if (!sidebar && sidebarUnread === 0 && sidebarAttention.length === 0) return;
-        sidebarRequest++;
-        clearListCache();
-        sidebar = undefined;
-        sidebarUnread = 0;
-        sidebarAttention = [];
-        sidebarAttentionCount = 0;
-        sidebarNames = undefined;
+        syncSidebar("", "", "");
         changed.Fire();
     }
 
@@ -613,7 +679,7 @@ export default plugin.defineWindow((ctx) => {
 
     (Server as unknown as { Connected?: Signal<[boolean]> }).Connected?.Connect((up) => {
         if (!up) {
-            hideSidebarDetails();
+            hideSidebarDetails(true);
             changed.Fire();
             if (!active) return;
             dropCached();
@@ -643,7 +709,9 @@ export default plugin.defineWindow((ctx) => {
     function setFilter(next: Filter) {
         if (next === filter || writing) return;
         filter = next;
+        scroll.reset();
         selectedId = "";
+        cursorId = "";
         if (!active) {
             changed.Fire();
             return;
@@ -655,7 +723,7 @@ export default plugin.defineWindow((ctx) => {
     }
 
     function orderedRows(): InboxRow[] {
-        return groupRows(validRows(), Date.now()).flatMap((group) => group.rows);
+        return groupRows(validRows(), oldest).flatMap((group) => group.rows);
     }
 
     function selectedRow(): InboxRow | undefined {
@@ -666,6 +734,7 @@ export default plugin.defineWindow((ctx) => {
     function selectRow(id: string, focus = false) {
         selectedId = id;
         cursorId = id;
+        scroll.reveal(id, focus);
         if (focus) {
             try {
                 const layout = Layout as unknown as { Focus?: (key: string) => void } | undefined;
@@ -707,6 +776,7 @@ export default plugin.defineWindow((ctx) => {
         }
         cursorId = row.id;
         selectedId = row.id;
+        scroll.reveal(row.id);
         const outcome = jumpToRow(row, { target: active.target, timeline: Timeline, tabs: Tabs });
         const message = navigationMessage(outcome, (source) =>
             sessionLabel(view?.names, source, active?.sessionID ?? "", "the source conversation"),
@@ -874,6 +944,128 @@ export default plugin.defineWindow((ctx) => {
     function quickAction(row: InboxRow, op: ChangeOp) {
         selectRow(row.id, false);
         mutate(row, op);
+    }
+
+    function offerBulkUndo(scope: SidebarContext, batch: BulkInput) {
+        const items = batch.items.map(({ id, revision, edit }) => ({ id, revision, edit: edit + 1 }));
+        const count = itemCount(items.length);
+        Toast.Show({
+            title: `Marked ${count} as ${batch.op}`,
+            variant: "success",
+            actions: [
+                {
+                    label: "Undo",
+                    run: () => {
+                        const context = active;
+                        if (
+                            !context ||
+                            context.key !== scope.key ||
+                            current() !== scope.target ||
+                            writing ||
+                            (!loading && (!view?.writable || !view.enabled || view.unavailable))
+                        ) {
+                            Toast.Info("Undo is unavailable in this view.");
+                            return;
+                        }
+                        // The success toast can be clicked while its post-write
+                        // refresh is still pending. Supersede that read; the server
+                        // rechecks the original receipt and every edit under lock.
+                        const ticket = ++request;
+                        loading = false;
+                        const currentScope = () =>
+                            active === context && current() === context.target && request === ticket;
+                        writing = true;
+                        changed.Fire();
+                        task.spawn(async () => {
+                            if (!currentScope()) return;
+                            try {
+                                const applied = await undoBulk({ ...batch, items }, context.target, context.directory);
+                                if (!currentScope()) return;
+                                notice = applied
+                                    ? `Undid the change to ${count}.`
+                                    : "Undo expired or an item changed. Nothing undone.";
+                                noticeIsError = !applied;
+                            } catch {
+                                if (!currentScope()) return;
+                                notice = "Could not confirm Undo. Check the refreshed list.";
+                                noticeIsError = true;
+                            }
+                            writing = false;
+                            selectedId = cursorId = "";
+                            anchor = null;
+                            scroll.reset();
+                            hideSidebarDetails();
+                            refreshRoutedSidebar(context);
+                            load(true);
+                        });
+                    },
+                },
+            ],
+        });
+    }
+
+    function markAll(displayed: InboxView, filter: Filter, op: BulkInput["op"]) {
+        const context = active;
+        if (
+            !context ||
+            view !== displayed ||
+            !displayed.enabled ||
+            displayed.unavailable ||
+            !displayed.writable ||
+            writing ||
+            loading ||
+            current() !== context.target ||
+            !Dialog
+        )
+            return;
+        const items: BulkInput["items"] = [];
+        for (const row of displayed.rows) {
+            if (row.unread !== (op === "read") || row.edit === undefined) continue;
+            if (!validEdit(row.edit) || !rowWritable(displayed, row)) return;
+            items.push({ id: row.id, revision: row.revision, edit: row.edit });
+        }
+        if (!items.length) return;
+        const ticket = request;
+        const currentScope = () => context === active && request === ticket && current() === context.target;
+        const count = itemCount(items.length);
+        writing = true;
+        changed.Fire();
+        task.spawn(async () => {
+            try {
+                const confirmed = await Dialog.ConfirmAsync({
+                    title: `Mark ${count} as ${op}?`,
+                    body: `This changes every editable ${op === "read" ? "unread" : "read"} item in “${viewLabel(filter)}” for this conversation, including items offscreen. Read-only items stay unchanged. Decisions stay open. Saved items stay saved.`,
+                    confirmLabel: `Mark ${count} as ${op}`,
+                });
+                if (!currentScope()) return;
+                if (!confirmed) {
+                    writing = false;
+                    if (deferredRefresh) load();
+                    else changed.Fire();
+                    return;
+                }
+                const batch = { sessionID: context.sessionID, filter, op, items };
+                const applied =
+                    view === displayed && !deferredRefresh && (await bulk(batch, context.target, context.directory));
+                if (!currentScope()) return;
+                notice = applied
+                    ? `Marked ${count} as ${op}.`
+                    : "Inbox changed. Nothing applied. Review the refreshed list and try again.";
+                noticeIsError = !applied;
+                if (applied) offerBulkUndo(context, batch);
+                selectedId = cursorId = "";
+                anchor = null;
+                scroll.reset();
+            } catch {
+                if (!currentScope()) return;
+                notice = "Could not confirm the change. Check the refreshed list before retrying.";
+                noticeIsError = true;
+            }
+            writing = false;
+            hideSidebarDetails();
+            refreshRoutedSidebar(context);
+            load(true);
+        });
     }
 
     function quickOp(row: InboxRow, key: string): ChangeOp | undefined {
@@ -1266,9 +1458,9 @@ export default plugin.defineWindow((ctx) => {
             {
                 key: "gap",
                 w: "full",
-                px: 10,
-                py: 6,
-                radius: 8,
+                px: 8,
+                py: 2,
+                radius: 5,
                 fill: "status-warning-bg",
                 gap: 2,
                 role: "status",
@@ -1311,6 +1503,11 @@ export default plugin.defineWindow((ctx) => {
             const event = (raw ?? {}) as UiEvent;
             const name = String(event.keyName ?? "");
             const lower = name.toLowerCase();
+            if (lower === "home" || lower === "end") {
+                const rows = orderedRows();
+                if (rows.length) selectRow(rows[lower === "home" ? 0 : rows.length - 1].id, true);
+                return;
+            }
             if (lower === "arrowdown" || lower === "j") {
                 moveFrom(row.id, 1);
                 return;
@@ -1348,11 +1545,13 @@ export default plugin.defineWindow((ctx) => {
                 border: row.unread ? undefined : "border-base",
                 borderWidth: row.unread ? undefined : 1,
             }),
-            ui.col({ key: "content", grow: 1, shrink: true, gap: 2 }, [
+            ui.col({ key: "content", grow: 1, minW: 0, shrink: true, gap: 2 }, [
                 ui.row({ key: "title-row", w: "full", gap: 8, align: "center" }, [
                     ui.text(title, {
                         key: "title",
                         size: 13,
+                        lineHeight: 17,
+                        minW: 0,
                         weight: row.unread ? "semibold" : "regular",
                         color: row.unread ? "text-strong" : "text-base",
                         noWrap: true,
@@ -1363,17 +1562,19 @@ export default plugin.defineWindow((ctx) => {
                     ui.text(timeText, {
                         key: "time",
                         size: 11,
-                        color: "text-weaker",
+                        color: "text-weak",
                         noWrap: true,
                         tabular: true,
                         shrink: false,
                         help: `Received ${fullTime}`,
                     }),
                 ]),
-                ui.row({ key: "meta-row", w: "full", gap: 4, align: "center" }, [
+                ui.row({ key: "meta-row", w: "full", gap: 4, align: "center", wrap: true }, [
                     ui.text(metadata, {
                         key: "meta",
-                        size: 11,
+                        size: 12,
+                        lineHeight: 16,
+                        minW: 0,
                         color: "text-weak",
                         noWrap: true,
                         truncate: true,
@@ -1397,6 +1598,7 @@ export default plugin.defineWindow((ctx) => {
                 label: accessible,
                 help: `Received ${fullTime}`,
                 grow: 1,
+                minW: 0,
                 shrink: true,
                 direction: "row",
                 align: "center",
@@ -1448,7 +1650,8 @@ export default plugin.defineWindow((ctx) => {
                 role: "listitem",
                 label: accessible,
                 w: "full",
-                minH: 52,
+                minH: 50,
+                shrink: false,
                 direction: "row",
                 align: "center",
                 gap: 2,
@@ -1829,7 +2032,7 @@ export default plugin.defineWindow((ctx) => {
     function viewTabs(v: View, selected: Filter, filterDisabled: boolean): UiNode {
         const items = primaryFilters.map((value) => {
             const count = counts[value];
-            const badge = count && count > 0 ? (count > 99 ? "99+" : String(count)) : undefined;
+            const badge = value === selected && count ? String(count) : undefined;
             const item: UiTabItem = {
                 id: value,
                 label: viewLabel(value),
@@ -1853,7 +2056,7 @@ export default plugin.defineWindow((ctx) => {
         });
     }
 
-    function page(v: View): UiNode {
+    function page(v: View, width: number): UiNode {
         const selected = active?.filter ?? view?.preferences?.defaultFilter ?? "review";
         const ready = Boolean(view && view.enabled && view.unavailable !== true);
         const rows = ready && view ? view.rows : [];
@@ -1863,9 +2066,30 @@ export default plugin.defineWindow((ctx) => {
         const reloadText = loading ? "Loading…" : error ? "Retry" : "Refresh";
         const items: UiNode[] = [];
 
+        const navDisabled = loading || writing || !active || !ready || unread.length === 0;
+        const narrow = width < 360;
         items.push(
-            ui.row({ key: "toolbar", w: "full", gap: 6, align: "center" }, [
-                ui.text("Inbox", { key: "heading", role: "heading", weight: "semibold", size: 16, grow: 1 }),
+            ui.row({ key: "toolbar", w: "full", gap: 2, align: "center", wrap: true }, [
+                width >= 340 &&
+                    ui.button({
+                        key: "first-unread",
+                        text: "First unread",
+                        label: "First unread item",
+                        size: "small",
+                        variant: "ghost",
+                        disabled: navDisabled,
+                        onPress: v.Handler(goFirst),
+                    }),
+                ui.button({
+                    key: "next-unread",
+                    text: "Next unread",
+                    label: "Next unread item",
+                    size: "small",
+                    variant: "ghost",
+                    disabled: navDisabled,
+                    onPress: v.Handler(goNext),
+                }),
+                ui.spacer({ grow: 1 }),
                 ui.button({
                     key: "reload",
                     text: reloadText,
@@ -1895,46 +2119,85 @@ export default plugin.defineWindow((ctx) => {
         );
 
         const overflowActive = overflowFilter(selected);
-        items.push(
-            ui.row({ key: "filters", w: "full", gap: 6, align: "center" }, [
-                viewTabs(v, selected, filterDisabled),
-                ui.button({
-                    key: "views-more",
-                    text: overflowActive ? viewLabel(selected) : "More",
-                    icon: "chevron-down",
-                    label: overflowActive ? `More views: ${viewLabel(selected)} active` : "More Inbox views",
-                    size: "small",
-                    variant: "ghost",
-                    pressed: overflowActive,
+        if (narrow) {
+            items.push(
+                ui.select({
+                    key: "view-picker",
+                    label: "Inbox views",
+                    value: selected,
+                    w: "full",
+                    options: FILTERS.map(({ value }) => ({
+                        value,
+                        label: `${viewLabel(value)} (${counts[value] ?? 0})`,
+                    })),
                     disabled: filterDisabled,
-                    onPress: v.Handler(() => openViewsMenu()),
+                    onChange: v.Handler((event: UiEvent) => {
+                        if (isFilter(event.value)) setFilter(event.value);
+                    }),
                 }),
-            ]),
-        );
+            );
+        } else
+            items.push(
+                ui.row({ key: "filters", w: "full", gap: 2, align: "center", wrap: true }, [
+                    viewTabs(v, selected, filterDisabled),
+                    ui.button({
+                        key: "views-more",
+                        text: overflowActive ? `${viewLabel(selected)} (${rows.length})` : "More",
+                        icon: "chevron-down",
+                        label: overflowActive ? `More views: ${viewLabel(selected)} active` : "More Inbox views",
+                        size: "small",
+                        variant: "ghost",
+                        pressed: overflowActive,
+                        disabled: filterDisabled,
+                        onPress: v.Handler(() => openViewsMenu()),
+                    }),
+                ]),
+            );
 
-        const navDisabled = loading || writing || !active || !ready || unread.length === 0;
-        items.push(
-            ui.row({ key: "navigation", w: "full", gap: 6, align: "center", wrap: true }, [
+        if (ready && view) {
+            const displayed = view;
+            const controls = [
                 ui.button({
-                    key: "first-unread",
-                    text: "First unread",
-                    label: "First unread item",
+                    key: "sort",
+                    text: oldest ? "Oldest first" : "Newest first",
+                    label: oldest ? "Oldest first. Sort newest first" : "Newest first. Sort oldest first",
+                    help: "Reverse date order within groups. Open decisions stay first.",
                     size: "small",
                     variant: "ghost",
-                    disabled: navDisabled,
-                    onPress: v.Handler(goFirst),
+                    disabled: filterDisabled,
+                    onPress: v.Handler(() => {
+                        if (view !== displayed || writing) return;
+                        oldest = !oldest;
+                        scroll.reset();
+                        cursorId = selectedId = "";
+                        anchor = null;
+                        changed.Fire();
+                    }),
                 }),
-                ui.button({
-                    key: "next-unread",
-                    text: "Next unread",
-                    label: "Next unread item",
-                    size: "small",
-                    variant: "ghost",
-                    disabled: navDisabled,
-                    onPress: v.Handler(goNext),
-                }),
-            ]),
-        );
+            ];
+            if (displayed.writable) {
+                for (const op of ["read", "unread"] as const) {
+                    const targets = rows.filter((row) => row.unread === (op === "read") && row.edit !== undefined);
+                    controls.push(
+                        ui.button({
+                            key: `mark-all-${op}`,
+                            text: `Mark all ${op}`,
+                            label: `Mark all as ${op} in ${viewLabel(selected)}: ${itemCount(targets.length)}`,
+                            help: `Mark ${itemCount(targets.length)} as ${op} in this view, including offscreen items`,
+                            size: "small",
+                            variant: "ghost",
+                            disabled:
+                                filterDisabled ||
+                                !Dialog ||
+                                !targets.length ||
+                                targets.some((row) => !rowWritable(displayed, row)),
+                            onPress: v.Handler(() => markAll(displayed, selected, op)),
+                        }),
+                    );
+                }
+            }
+            items.push(ui.row({ key: "list-controls", w: "full", gap: 2, align: "center", wrap: true }, controls));
+        }
 
         if (error) {
             items.push(
@@ -2074,72 +2337,62 @@ export default plugin.defineWindow((ctx) => {
         }
 
         if (view.gap) items.push(gapBanner(v));
-        if (ready && unread.length === 0) {
-            items.push(
-                ui.text("No unread items in this view.", {
-                    key: "no-unread",
-                    size: 12,
-                    color: "text-weak",
-                    wrap: true,
-                }),
-            );
-        }
         if (rows.length === 0) {
             items.push(emptyState(selected));
         } else {
-            const currentSelected = selectedRow();
-            const groups = groupRows(rows, Date.now());
-            const groupNodes: UiNode[] = [];
+            const snapshot = view;
+            const groups = groupRows(rows, oldest);
+            const entries: (InboxRow | RowGroup)[] = [];
             for (const group of groups) {
-                const headerChildren: UiNode[] = [
-                    ui.text(group.label, {
-                        key: "group-label",
-                        size: 11,
-                        weight: "semibold",
-                        color: "text-weak",
-                        wrap: true,
-                    }),
-                ];
-                if (group.key === "attention") {
-                    headerChildren.push(
-                        ui.badge({
-                            key: "group-count",
-                            text: String(group.rows.length),
-                            variant: "accent",
-                        }),
-                    );
-                }
-                groupNodes.push(
-                    ui.row(
-                        {
-                            key: `group-${group.key}`,
-                            w: "full",
-                            gap: 6,
-                            align: "center",
-                            px: 8,
-                            pt: 10,
-                            pb: 4,
-                            role: "heading",
-                            label: group.label,
-                        },
-                        headerChildren,
-                    ),
-                );
-                for (const item of group.rows) {
-                    groupNodes.push(rowNode(v, view, item, currentSelected?.id === item.id));
-                }
+                if (groups.length > 1) entries.push(group);
+                for (const row of group.rows) entries.push(row);
             }
+            const selection = selectedId || cursorId || groups[0].rows[0].id;
+            const index = entries.findIndex((entry) => "id" in entry && entry.id === selection);
+            const key = (entry: InboxRow | RowGroup) => ("id" in entry ? `row-${entry.id}` : `group-${entry.key}`);
+            const direction = oldest;
             items.push(
-                ui.frame(
+                scroll.render(
+                    v,
                     {
-                        key: "rows",
-                        w: "full",
-                        direction: "col",
-                        gap: 0,
-                        role: "list",
-                        label: "Inbox items",
+                        key: `inbox-list-${selected}-${oldest ? "asc" : "desc"}`,
+                        count: entries.length,
+                        estimatedRowHeight: 50,
+                        version: changed.Version(),
+                        rowKey: (i) => key(entries[i]),
+                        renderRow: (i) => {
+                            const entry = entries[i];
+                            if ("id" in entry) return rowNode(v, snapshot, entry, i === index);
+                            return ui.row(
+                                {
+                                    key: key(entry),
+                                    w: "full",
+                                    gap: 6,
+                                    align: "center",
+                                    px: 8,
+                                    h: 28,
+                                    role: "heading",
+                                    label: entry.label,
+                                },
+                                [
+                                    ui.text(entry.label, {
+                                        key: "group-label",
+                                        size: 12,
+                                        weight: "medium",
+                                        color: "text-weak",
+                                    }),
+                                    entry.key === "attention" &&
+                                        ui.text(String(entry.rows.length), {
+                                            key: "group-count",
+                                            size: 12,
+                                            color: "text-weak",
+                                        }),
+                                ],
+                            );
+                        },
                     },
-                    groupNodes,
+                    index,
+                    () => view === snapshot && oldest === direction,
                 ),
             );
         }
@@ -2147,10 +2400,11 @@ export default plugin.defineWindow((ctx) => {
             ui.text(
                 view.writable === true
                     ? "Personal changes affect this Inbox only. They never approve work, answer a permission or form, or edit the source conversation. Requests and permissions stay open until handled in their source conversation."
-                    : "Read-only review. Opening this panel or jumping to an item never marks it read. Personal changes are unavailable for this connection or conversation.",
+                    : "Read-only review. Opening an Inbox item never marks it read. Personal changes are unavailable.",
                 {
                     key: "readonly",
-                    size: 12,
+                    size: 11,
+                    help: "J/K or arrows move · Enter opens · U read · S save · H snooze · A archive · R resolve · M actions",
                     color: "text-weak",
                     wrap: true,
                 },
@@ -2166,16 +2420,17 @@ export default plugin.defineWindow((ctx) => {
                 }),
             );
         }
-        if (ready && rows.length > 0) {
-            items.push(
-                ui.text(
-                    "J/K or arrows move · Enter opens · U read · S save · H snooze · A archive · R resolve · M actions",
-                    { key: "shortcuts", size: 11, color: "text-weak", wrap: true },
-                ),
-            );
-        }
         return ui.frame(
-            { key: "inbox-page", w: "full", gap: 12, direction: "col", role: "region", label: "Inbox" },
+            {
+                key: "inbox-page",
+                w: "full",
+                h: "full",
+                minH: 0,
+                gap: 4,
+                direction: "col",
+                role: "region",
+                label: "Inbox",
+            },
             items,
         );
     }
@@ -2345,18 +2600,10 @@ export default plugin.defineWindow((ctx) => {
         return false;
     }
 
-    function openSidebarRow(row: InboxRow, contextKey: string | undefined) {
-        if (!sidebarAttention.includes(row)) return;
+    function openSidebarRow(row: InboxRow, generation: number) {
+        if (!sidebarAttentionExpanded || !sidebarAttention.includes(row)) return;
         const context = sidebar;
-        if (!context || (contextKey && context.key !== contextKey)) {
-            openPanel();
-            return;
-        }
-        if (current() !== context.target) {
-            if (Toast && typeof Toast.Info === "function") Toast.Info("The active server changed. Opened Inbox.");
-            openPanel();
-            return;
-        }
+        if (!context || generation !== sidebarGeneration || !stillRouted(context)) return;
         const outcome = jumpToRow(row, { target: context.target, timeline: Timeline, tabs: Tabs });
         const message = navigationMessage(outcome, (source) =>
             sessionLabel(sidebarNames, source, context.sessionID, "the source conversation"),
@@ -2378,67 +2625,70 @@ export default plugin.defineWindow((ctx) => {
         const text = previewOf(row) ?? rowKindText(row);
         const accessible = rowAccessible(row, sourceLabel, fullTime);
         const indicator = row.action !== undefined ? "status-warning" : "accent";
-        const contextKey = sidebar?.key;
-        const activate = () => openSidebarRow(row, contextKey);
-        return ui.box({ key: `inbox-urgent-item-${row.id}`, role: "listitem", w: "full" }, [
-            ui.frame(
-                {
-                    key: `open-inbox-urgent-${row.id}`,
-                    role: "button",
-                    label: accessible,
-                    help: `${text} · Received ${fullTime}`,
-                    focusable: true,
-                    w: "full",
-                    h: 28,
-                    pl: 8,
-                    pr: 8,
-                    gap: 8,
-                    direction: "row",
-                    align: "center",
-                    radius: 6,
-                    hover: "surface-hover",
-                    press: "surface-press",
-                    cursor: "pointer",
-                    hoverGroup: true,
-                    keys: ["Enter"],
-                    onKey: v.Handler((raw: unknown) => {
-                        const event = (raw ?? {}) as UiEvent;
-                        if (String(event.keyName ?? "").toLowerCase() === "enter") activate();
-                    }),
-                    onPress: v.Handler(activate),
-                },
-                [
-                    ui.box({ key: "sidebar-urgent-lead", w: 16, h: 16, center: true, shrink: false }, [
-                        ui.box({
-                            key: "sidebar-urgent-dot",
-                            w: 7,
-                            h: 7,
-                            radius: 3.5,
-                            fill: indicator,
+        const generation = sidebarGeneration;
+        const activate = () => openSidebarRow(row, generation);
+        return ui.box(
+            { key: `inbox-urgent-item-${row.id}`, role: "listitem", w: "full", h: SIDEBAR_ROW, shrink: false },
+            [
+                ui.frame(
+                    {
+                        key: `open-inbox-urgent-${row.id}`,
+                        role: "button",
+                        label: accessible,
+                        help: `${text} · Received ${fullTime}`,
+                        focusable: true,
+                        w: "full",
+                        h: SIDEBAR_ROW,
+                        pl: 8,
+                        pr: 8,
+                        gap: 8,
+                        direction: "row",
+                        align: "center",
+                        radius: 6,
+                        hover: "surface-hover",
+                        press: "surface-press",
+                        cursor: "pointer",
+                        hoverGroup: true,
+                        keys: ["Enter"],
+                        onKey: v.Handler((raw: unknown) => {
+                            const event = (raw ?? {}) as UiEvent;
+                            if (String(event.keyName ?? "").toLowerCase() === "enter") activate();
                         }),
-                    ]),
-                    ui.text(text, {
-                        key: "sidebar-urgent-title",
-                        ...SIDEBAR_LABEL_FONT,
-                        color: "text-muted",
-                        hoverGroupColor: "text-strong",
-                        noWrap: true,
-                        truncate: true,
-                        grow: 1,
-                        shrink: true,
-                        dir: "auto",
-                    }),
-                    ui.text(timeText, {
-                        key: "sidebar-urgent-time",
-                        ...SIDEBAR_META_FONT,
-                        color: "text-faint",
-                        noWrap: true,
-                        tabular: true,
-                        shrink: false,
-                    }),
-                ],
-            ),
-        ]);
+                        onPress: v.Handler(activate),
+                    },
+                    [
+                        ui.box({ key: "sidebar-urgent-lead", w: 16, h: 16, center: true, shrink: false }, [
+                            ui.box({
+                                key: "sidebar-urgent-dot",
+                                w: 7,
+                                h: 7,
+                                radius: 3.5,
+                                fill: indicator,
+                            }),
+                        ]),
+                        ui.text(text, {
+                            key: "sidebar-urgent-title",
+                            ...SIDEBAR_LABEL_FONT,
+                            color: "text-muted",
+                            hoverGroupColor: "text-strong",
+                            noWrap: true,
+                            truncate: true,
+                            grow: 1,
+                            shrink: true,
+                            dir: "auto",
+                        }),
+                        ui.text(timeText, {
+                            key: "sidebar-urgent-time",
+                            ...SIDEBAR_META_FONT,
+                            color: "text-faint",
+                            noWrap: true,
+                            tabular: true,
+                            shrink: false,
+                        }),
+                    ],
+                ),
+            ],
+        );
     }
 
     function sidebarNode(
@@ -2448,8 +2698,27 @@ export default plugin.defineWindow((ctx) => {
         attention: readonly InboxRow[],
         attentionCount: number,
     ): UiNode {
-        const label =
-            count > 0 ? `Inbox, ${sidebarStale ? "last known count: " : ""}${count} unread. Open Inbox.` : "Open Inbox";
+        const context = sidebar;
+        const generation = sidebarGeneration;
+        const expanded = sidebarAttentionExpanded;
+        const known = sidebarView?.enabled === true;
+        const status = !context
+            ? "Open a conversation"
+            : sidebarFailed
+              ? "Inbox unavailable"
+              : !sidebarView
+                ? "Loading…"
+                : !known
+                  ? "Inbox is off here"
+                  : "All caught up";
+        const label = !context
+            ? "Inbox. Open a conversation first."
+            : count > 0
+              ? `Inbox, ${count} unread. Open Inbox.`
+              : "Open Inbox";
+        const open = () => {
+            if (context && stillRouted(context)) openPanel();
+        };
         const children: UiNode[] = [
             ui.icon("notifications", { key: "sidebar-icon", size: 16, color: active ? "icon-strong" : "icon-base" }),
             ui.text("Inbox", {
@@ -2465,7 +2734,7 @@ export default plugin.defineWindow((ctx) => {
             children.push(
                 ui.badge({
                     key: "inbox-sidebar-pill",
-                    text: count > 99 ? "99+" : String(count),
+                    text: String(count),
                     variant: "accent",
                 }),
             );
@@ -2475,15 +2744,11 @@ export default plugin.defineWindow((ctx) => {
                 key: "open-inbox-sidebar",
                 role: "button",
                 label,
-                help:
-                    sidebarStale && count > 0
-                        ? "Last known unread count. Open Inbox to refresh."
-                        : active
-                          ? "Inbox is open"
-                          : "Open Inbox",
-                focusable: true,
+                help: !context ? status : active ? "Inbox is open" : "Open Inbox",
+                focusable: !!context,
                 w: "full",
                 h: 32,
+                shrink: false,
                 px: 8,
                 radius: 6,
                 direction: "row",
@@ -2492,76 +2757,126 @@ export default plugin.defineWindow((ctx) => {
                 selected: active,
                 hover: "surface-hover",
                 press: "surface-press",
-                cursor: "pointer",
-                disabled: !Sessions.Routed(),
+                cursor: context ? "pointer" : "default",
+                disabled: !context,
                 keys: ["Enter"],
                 onKey: v.Handler((raw: unknown) => {
                     const event = (raw ?? {}) as UiEvent;
-                    if (String(event.keyName ?? "").toLowerCase() === "enter" && Sessions.Routed()) openPanel();
+                    if (String(event.keyName ?? "").toLowerCase() === "enter") open();
                 }),
-                onPress: v.Handler(() => {
-                    if (Sessions.Routed()) openPanel();
-                }),
+                onPress: v.Handler(open),
             },
             children,
         );
         const nodes: UiNode[] = [main];
-        if (attention.length > 0) {
-            const capped = attentionCount > attention.length;
-            const headerLabel =
-                `Needs attention, ${itemCount(attentionCount)}` + (capped ? `, showing top ${attention.length}` : "");
-            nodes.push(
-                ui.row(
-                    {
-                        key: "inbox-urgent-header",
-                        w: "full",
-                        h: 28,
-                        mt: 12,
-                        pl: 8,
-                        pr: 8,
-                        gap: 6,
-                        radius: 6,
-                        align: "center",
-                        role: "heading",
-                        label: headerLabel,
-                        help: capped
-                            ? `Showing the top ${attention.length} of ${attentionCount}. Open Inbox to review all.`
-                            : undefined,
-                    },
-                    [
-                        ui.text("Needs attention", {
-                            key: "inbox-urgent-title",
-                            ...SIDEBAR_LABEL_FONT,
-                            color: "text-faint",
-                            noWrap: true,
-                            truncate: true,
-                            grow: 1,
-                            shrink: true,
-                        }),
+        const capped = attentionCount > attention.length;
+        const headerLabel =
+            `Needs attention, ${known ? itemCount(attentionCount) : status}, ${expanded ? "expanded" : "collapsed"}` +
+            (capped && expanded ? `, showing top ${attention.length}` : "");
+        const toggleAttention = () => {
+            if (generation !== sidebarGeneration || (context && !stillRouted(context))) return;
+            setExpanded(!expanded);
+            try {
+                disclosure?.Set(!expanded);
+            } catch {
+                // This window still remembers the choice without storage.
+            }
+        };
+        nodes.push(
+            ui.frame(
+                {
+                    key: "inbox-urgent-header",
+                    direction: "row",
+                    hoverGroup: true,
+                    role: "button",
+                    focusable: true,
+                    hover: "surface-hover",
+                    press: "surface-press",
+                    cursor: "pointer",
+                    keys: ["Enter", " "],
+                    onKey: v.Handler((raw: unknown) => {
+                        const event = (raw ?? {}) as UiEvent;
+                        const key = String(event.keyName ?? "").toLowerCase();
+                        if (key === "enter" || key === " ") toggleAttention();
+                    }),
+                    onPress: v.Handler(toggleAttention),
+                    w: "full",
+                    h: SIDEBAR_ROW,
+                    shrink: false,
+                    mt: 8,
+                    pl: 8,
+                    pr: 4,
+                    gap: 4,
+                    radius: 6,
+                    align: "center",
+                    label: headerLabel,
+                    help: !expanded
+                        ? "Expand Needs attention"
+                        : capped
+                          ? `Showing the top ${attention.length} of ${attentionCount}. Open Inbox to review all.`
+                          : "Collapse Needs attention",
+                },
+                [
+                    ui.icon(expanded ? "chevron-down" : "chevron-right", {
+                        key: "inbox-urgent-chevron",
+                        size: 12,
+                        color: "icon-weaker",
+                    }),
+                    ui.text("Needs attention", {
+                        key: "inbox-urgent-title",
+                        ...SIDEBAR_LABEL_FONT,
+                        color: "text-faint",
+                        hoverGroupColor: "text-muted",
+                        noWrap: true,
+                        truncate: true,
+                        grow: 1,
+                        shrink: true,
+                    }),
+                    known &&
                         ui.badge({
                             key: "inbox-urgent-count",
-                            text: attentionCount > 99 ? "99+" : String(attentionCount),
+                            text: String(attentionCount),
                             variant: "subtle",
                             shrink: false,
                         }),
-                    ],
-                ),
-            );
+                ],
+            ),
+        );
+        if (expanded) {
             nodes.push(
                 ui.col(
                     {
                         key: "inbox-urgent-rows",
                         w: "full",
-                        mt: 3,
-                        gap: 3,
-                        role: "list",
-                        label: "Top needs attention items",
+                        h: SIDEBAR_BODY - SIDEBAR_GAP,
+                        shrink: false,
+                        mt: SIDEBAR_GAP,
+                        gap: SIDEBAR_GAP,
+                        role: attention.length ? "list" : "status",
+                        label: attention.length ? "Top needs attention items" : status,
                     },
-                    attention.map((row) => sidebarUrgentRow(v, row)),
+                    attention.length
+                        ? attention.map((row) => sidebarUrgentRow(v, row))
+                        : [
+                              ui.text(status, {
+                                  key: "inbox-urgent-status",
+                                  ...SIDEBAR_META_FONT,
+                                  color: "text-faint",
+                                  ml: 24,
+                                  mt: 6,
+                                  noWrap: true,
+                                  truncate: true,
+                              }),
+                          ],
                 ),
             );
         }
-        return ui.col({ key: "inbox-sidebar", w: "full", gap: 0 }, nodes);
+        // Sessions mode puts New session/Home/Search/Automations directly
+        // below this section. Only a disclosure action may move those rows.
+        return ui.col(
+            { key: "inbox-sidebar", w: "full", gap: 0, shrink: false, h: SIDEBAR_HEAD + (expanded ? SIDEBAR_BODY : 0) },
+            nodes,
+        );
     }
 
     ctx.AddPanel({
@@ -2582,8 +2897,8 @@ export default plugin.defineWindow((ctx) => {
             sync(target, props.sessionId, directory);
             return v.Memo(
                 "inbox",
-                `${target}|${props.sessionId}|${directory}|${filter}|${viewportKey(props)}|${changed.Version()}`,
-                () => page(v),
+                `${target}|${props.sessionId}|${directory}|${filter}|${viewportKey(props)}|${changed.Version()}|${scrolled.Version()}`,
+                () => page(v, props.width),
             );
         },
         onClose() {
@@ -2602,13 +2917,13 @@ export default plugin.defineWindow((ctx) => {
             cursorId = "";
             selectedId = "";
             anchor = null;
-            if (sidebar && sidebarStale) refreshSidebar(sidebar);
+            if (sidebar && !sidebarView) refreshSidebar(sidebar);
             changed.Fire();
         },
     });
 
     function viewportKey(props: { width?: number; height?: number; placement?: string; compact?: boolean }): string {
-        return `${props.placement ?? ""}|${props.compact ? 1 : 0}|${props.width ?? 0}`;
+        return `${props.placement ?? ""}|${props.compact ? 1 : 0}|${props.width ?? 0}|${props.height ?? 0}`;
     }
 
     if (typeof ctx.AddSetting === "function") {
@@ -2663,7 +2978,7 @@ export default plugin.defineWindow((ctx) => {
                 .join(",");
             return v.Memo(
                 "inbox-sidebar",
-                `${target}|${sessionID}|${directory}|${sidebarUnread}|${sidebarAttentionCount}|${attentionKey}|${isActive ? 1 : 0}|${changed.Version()}`,
+                `${sidebarGeneration}|${sidebarRequest}|${sidebarUnread}|${sidebarAttentionCount}|${attentionKey}|${isActive ? 1 : 0}|${changed.Version()}`,
                 () => sidebarNode(v, isActive, sidebarUnread, sidebarAttention, sidebarAttentionCount),
             );
         },

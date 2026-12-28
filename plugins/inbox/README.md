@@ -176,24 +176,43 @@ automatically calls the coordinator or reads a source transcript.
 
 ## Review
 
-**Rune:** The main sidebar shows an **Inbox** row with a trailing unread count
-pill for the active conversation; the pill is hidden at zero. Below it, a
-native-style **Needs attention** section shows the top three open decisions or
-unread items with the same order, bounded previews, fallback labels and
-keyboard activation as the panel; the section hides when empty and shares the
-panel's refresh. If a refresh fails, the sidebar hides the rows and labels
-any remaining count as last known. Select **Inbox** to open the Inbox panel. Each compact row
-shows an unread accent dot, a deterministic
-reply preview (or a generic kind label for older items), muted conversation and
-kind context, and a localized relative time. Hover the time for the full
-timestamp. Select the row or press `Enter` to open the source message when the
-timeline supports exact navigation, otherwise its conversation. Opening never
-marks an item read.
+**Rune:** Select **Inbox** in the sidebar to open the panel. Its badge counts
+unread items in the active conversation and disappears at zero. **Needs
+attention** sits directly below it and reserves room for three previews, with
+open decisions first. Reading the last item, switching sessions or refreshing
+keeps the navigation buttons in place. The heading shows the full count, even
+zero, when known. While loading, offline, disabled or without a conversation,
+Inbox hides the rows and both counts. On Home, Automations and draft screens
+the headings stay in place and the panel shortcut is inactive.
 
-Counted tabs show **Needs attention**, **Unread**, **Saved** and **All**; the
-more-views menu holds **Open actions**, **Snoozed** and **Archived**. The list
-pins **Needs attention** then groups items by **Today**, **Yesterday** and
-**Earlier**. Read state stays independent from resolved manual follow-ups.
+Click the **Needs attention** heading or press `Enter` or `Space` to fold or
+expand it. This changes the space reserved for previews. Rune saves just one
+boolean for the disclosure in the plugin's desktop store, shared across
+windows and restarts. Without that store the choice lasts for the window.
+Folding never opens an item or changes subscriptions or read state.
+OpenCode 2.6.7 puts this section above New session in Sessions mode and
+below the navigation actions in Tabs mode. It needs a visible sidebar with
+the plugin section slot; separate Settings windows don't provide one.
+
+Click a row or press `Enter` to open its source. Opening leaves read states unchanged.
+
+The list scrolls separately from the controls. Drag the scrollbar to seek,
+or use `Home` and `End` for the first and last row. Hover a time for the full
+timestamp. Select **More** for **Open actions**, **Snoozed** or **Archived**;
+narrow panels use one picker for all seven views. Switch **Newest first** to
+**Oldest first** to reverse the dates and the order inside each group.
+Open decisions stay pinned. Keyboard navigation follows the displayed order.
+
+**Mark all read** and **Mark all unread** show how many items will change.
+Confirm to update every eligible row in the current filter, including offscreen
+rows. Items already in that state, read-only rows and other conversations
+stay unchanged. A shared item with entries hidden in this scope is read-only.
+If the target set or any target revision or edit has changed, refresh and try
+again. **Undo** in the success toast restores just those receipts, even if
+the rows left the filter. It rejects the entire Undo if any target changed.
+The server keeps up to eight recent bulk receipts in memory for five minutes;
+restarting the service clears them. Neither operation changes saved, snoozed,
+archived or decision state.
 
 The trailing `⋯` row button opens the native actions menu; right-click or `M`
 works too. Select an action to change only that item, then use **Undo** in the
