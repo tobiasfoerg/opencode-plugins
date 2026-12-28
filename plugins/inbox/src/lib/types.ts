@@ -46,6 +46,12 @@ export type Change = {
     op: "read" | "unread" | "resolve" | "reopen" | "save" | "unsave" | "archive" | "restore" | "snooze" | "unsnooze";
     until?: number;
 };
+export type BulkInput = {
+    sessionID: string;
+    filter: Filter;
+    op: "read" | "unread";
+    items: Array<{ id: string; revision: number; edit: number }>;
+};
 export type Row = {
     edit?: number;
     resolved?: boolean;
@@ -106,6 +112,8 @@ export type Review = {
     list(query: Query): Promise<View>;
     // Omitted unless the operator explicitly trusts the single-owner server.
     change?: (sessionID: string, change: Change, expiresAt?: number) => Promise<boolean>;
+    bulk?: (sessionID: string, input: Omit<BulkInput, "sessionID">, expiresAt?: number) => Promise<boolean>;
+    undoBulk?: Review["bulk"];
 };
 export type Store = {
     read<T>(fn: (state: State) => T | Promise<T>): Promise<T>;

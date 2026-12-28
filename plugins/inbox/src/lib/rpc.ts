@@ -1,5 +1,35 @@
 import { Rpc } from "@opencode/plugin/rpc";
 
+const batch = {
+    input: {
+        type: "object",
+        properties: {
+            sessionID: { type: "string" },
+            filter: {
+                type: "string",
+                enum: ["review", "unread", "actions", "saved", "archived", "snoozed", "all"],
+            },
+            op: { type: "string", enum: ["read", "unread"] },
+            items: {
+                type: "array",
+                items: {
+                    type: "object",
+                    properties: {
+                        id: { type: "string" },
+                        revision: { type: "integer", minimum: 1 },
+                        edit: { type: "integer", minimum: 0 },
+                    },
+                    required: ["id", "revision", "edit"],
+                    additionalProperties: false,
+                },
+            },
+        },
+        required: ["sessionID", "filter", "op", "items"],
+        additionalProperties: false,
+    },
+    output: { type: "object" },
+} as const;
+
 export default Rpc.define({
     id: "inbox",
     methods: {
@@ -61,6 +91,8 @@ export default Rpc.define({
             },
             output: { type: "object" },
         },
+        bulk: batch,
+        undoBulk: batch,
         list: {
             input: {
                 type: "object",
