@@ -2,13 +2,29 @@ import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
 import type { Plugin } from "@opencode/plugin";
 import { capture, type Sink } from "../src/lib/capture.ts";
+import type { RevertProof } from "../src/lib/revert.ts";
 import type { Entry } from "../src/lib/types.ts";
 
-type RawEvent = { type: string; created: number; data: Record<string, unknown> };
+type RawEvent = {
+    type: string;
+    created: number;
+    data: Record<string, unknown>;
+    durable?: { aggregateID?: string; seq?: unknown; version?: number };
+};
 type PendingPermission = { id: string; sessionID?: string };
 
-function event(type: string, created: number, data: Record<string, unknown>): RawEvent {
-    return { type, created, data };
+function event(type: string, created: number, data: Record<string, unknown>, durable?: RawEvent["durable"]): RawEvent {
+    return { type, created, data, ...(durable === undefined ? {} : { durable }) };
+}
+
+function seqEvent(
+    type: string,
+    created: number,
+    data: Record<string, unknown>,
+    seq: number,
+    aggregateID = String(data.sessionID),
+): RawEvent {
+    return event(type, created, data, { aggregateID, seq, version: 1 });
 }
 
 function fakeStream() {
@@ -94,6 +110,7 @@ function harness(
     options: {
         location?: Record<string, unknown>;
         subscribed?: (source: string, at: number) => boolean | number;
+        knownReply?: Sink["knownReply"];
         permissionList?: (sessionID: string) => Promise<PendingPermission[]>;
         output?: () => Promise<{ previewReplies: boolean; maxPreviewLength: number }>;
     } = {},
@@ -103,6 +120,7 @@ function harness(
     const puts: Entry[] = [];
     const settles: Array<{ source: string; kind: "permission" | "form"; id: string }> = [];
     const deleted: string[] = [];
+    const reverted: Array<{ source: string; message: string; proof?: RevertProof }> = [];
     const subscribed: Array<{ source: string; at: number }> = [];
     let gaps = 0;
     let permissionLists = 0;
@@ -128,12 +146,15 @@ function harness(
             },
         },
     } as unknown as Plugin.Context;
+    const anchors = new Map<string, string>();
     const sink: Sink = {
+        knownReply: options.knownReply,
         async subscribed(source, at) {
             subscribed.push({ source, at });
             return options.subscribed ? options.subscribed(source, at) : true;
         },
-        async put(entry) {
+        async put(entry, turnAnchor) {
+            if (turnAnchor) anchors.set(entry.event, turnAnchor);
             puts.push(entry);
         },
         async settle(source, kind, id) {
@@ -141,6 +162,9 @@ function harness(
         },
         async deleted(source) {
             deleted.push(source);
+        },
+        async reverted(source, message, proof) {
+            reverted.push({ source, message, ...(proof === undefined ? {} : { proof }) });
         },
         async gap() {
             gaps++;
@@ -154,8 +178,10 @@ function harness(
         fail: (error: unknown) => stream.fail(error),
         done,
         puts,
+        anchors,
         settles,
         deleted,
+        reverted,
         subscribed,
         types: () => requestedTypes,
         get gaps() {
@@ -200,6 +226,19 @@ function text(sessionID: string, messageID: string, value: string, at: number, o
         ordinal,
         text: value,
     });
+}
+
+function stepStarted(sessionID: string, messageID: string, at: number, seq?: number) {
+    const data = {
+        sessionID,
+        assistantMessageID: messageID,
+        agent: "build",
+        model: { id: "model", providerID: "provider" },
+        started: at,
+    };
+    return seq === undefined
+        ? event("session.step.started", at, data)
+        : seqEvent("session.step.started", at, data, seq);
 }
 
 function stepEnded(sessionID: string, messageID: string, at: number, finish = "stop") {
@@ -270,8 +309,10 @@ test("buffers visible replies until execution succeeds, excluding failed, tool-c
         "session.inbox.delivered",
         "session.inbox.enqueued",
         "session.moved",
+        "session.revert.committed",
         "session.step.ended",
         "session.step.failed",
+        "session.step.started",
         "session.text.ended",
     ]);
 
@@ -998,4 +1039,262 @@ test("failed, interrupted, retried and unknown turns never publish a preview", a
     assert.doesNotMatch(JSON.stringify(h.puts), /PRIVATE_REASONING_TEXT|PRIVATE_ERROR_BODY|PRIVATE_TOOL_TEXT/);
 
     await h.close();
+});
+
+test("tracks durable insertion sequences and proves an exact committed revert range", async () => {
+    const h = harness();
+    await h.push(
+        seqEvent(
+            "session.inbox.enqueued",
+            1,
+            {
+                sessionID: "ses_a",
+                inboxID: "in_1",
+                item: { type: "user", payload: { text: "PRIVATE PROMPT ONE" }, delivery: "steer" },
+            },
+            1,
+        ),
+    );
+    await h.push(seqEvent("session.inbox.delivered", 2, { sessionID: "ses_a", inboxID: "in_1" }, 2));
+    await h.push(stepStarted("ses_a", "msg_before", 3, 3));
+    await h.push(text("ses_a", "msg_before", "kept before boundary", 4));
+    await h.push(stepEnded("ses_a", "msg_before", 5));
+    await h.push(execution("ses_a", 6));
+    // Replaying the same event preserves its insertion sequence.
+    await h.push(stepStarted("ses_a", "msg_before", 7, 3));
+
+    await h.push(
+        seqEvent(
+            "session.inbox.enqueued",
+            10,
+            {
+                sessionID: "ses_a",
+                inboxID: "in_2",
+                item: { type: "user", payload: { text: "PRIVATE PROMPT TWO" }, delivery: "steer" },
+            },
+            10,
+        ),
+    );
+    await h.push(seqEvent("session.inbox.delivered", 11, { sessionID: "ses_a", inboxID: "in_2" }, 11));
+    await h.push(stepStarted("ses_a", "msg_after", 12, 12));
+    await h.push(text("ses_a", "msg_after", "created after boundary", 13));
+    await h.push(stepEnded("ses_a", "msg_after", 14));
+    await h.push(execution("ses_a", 15));
+    assert.deepEqual(
+        h.puts.map((entry) => entry.message),
+        ["msg_before", "msg_after"],
+    );
+
+    // Buffered candidate after the boundary must not publish after the revert.
+    await h.push(
+        seqEvent(
+            "session.inbox.enqueued",
+            20,
+            {
+                sessionID: "ses_a",
+                inboxID: "in_3",
+                item: { type: "user", payload: { text: "PRIVATE PROMPT THREE" }, delivery: "steer" },
+            },
+            20,
+        ),
+    );
+    await h.push(seqEvent("session.inbox.delivered", 21, { sessionID: "ses_a", inboxID: "in_3" }, 21));
+    await h.push(stepStarted("ses_a", "msg_pending", 22, 22));
+    await h.push(text("ses_a", "msg_pending", "deleted pending reply", 23));
+    await h.push(stepEnded("ses_a", "msg_pending", 24));
+
+    await h.push(seqEvent("session.revert.committed", 30, { sessionID: "ses_a", to: "in_2" }, 30));
+    const revert = h.reverted.at(-1)!;
+    assert.equal(revert.source, "ses_a");
+    assert.equal(revert.message, "in_2");
+    assert.equal(revert.proof?.boundarySeq, 11);
+    const seqs = revert.proof?.seqs as Map<string, number>;
+    assert.equal(seqs.get("in_1"), 2);
+    assert.equal(seqs.get("msg_before"), 3);
+    assert.equal(seqs.get("in_2"), 11);
+    assert.equal(seqs.get("msg_after"), 12);
+    assert.equal(seqs.get("msg_pending"), 22);
+    assert.equal(JSON.stringify([...seqs]).includes("PRIVATE PROMPT"), false);
+    assert.equal(h.gaps, 0);
+
+    await h.push(execution("ses_a", 31));
+    assert.deepEqual(
+        h.puts.map((entry) => entry.message),
+        ["msg_before", "msg_after"],
+        "reverted buffered candidate is not published",
+    );
+    await h.close();
+});
+
+test("multi-step replies remember the first assistant anchor only in their own observed turn", async () => {
+    const h = harness();
+    for (const next of userTurn("ses_a", "in_a", 1)) await h.push(next);
+    await h.push(stepStarted("ses_a", "first", 3, 3));
+    await h.push(stepEnded("ses_a", "first", 4, "tool-calls"));
+    await h.push(stepStarted("ses_a", "last", 5, 5));
+    await h.push(text("ses_a", "last", "done", 6));
+    await h.push(stepEnded("ses_a", "last", 7));
+    await h.push(execution("ses_a", 8));
+    for (const next of userTurn("ses_a", "in_b", 10)) await h.push(next);
+    await h.push(stepStarted("ses_a", "own", 13, 13));
+    await h.push(text("ses_a", "own", "done", 14));
+    await h.push(stepEnded("ses_a", "own", 15));
+    await h.push(execution("ses_a", 16));
+    assert.deepEqual(
+        [...h.anchors],
+        [
+            ["reply:last", "first"],
+            ["reply:own", "own"],
+        ],
+    );
+    await h.close();
+});
+
+test("uses step.started insertion sequences and falls back when the aggregate or sequence is unproven", async () => {
+    const h = harness();
+    await h.push(stepStarted("ses_a", "msg_assistant", 5, 7));
+    await h.push(stepStarted("ses_a", "msg_assistant", 6, 7));
+    await h.push(seqEvent("session.revert.committed", 10, { sessionID: "ses_a", to: "msg_assistant" }, 10));
+    const exact = h.reverted.at(-1)!;
+    assert.equal(exact.message, "msg_assistant");
+    const exactProof = exact.proof;
+    assert.ok(exactProof);
+    assert.equal(exactProof.boundarySeq, 7);
+    assert.equal(exactProof.commitSeq, 10);
+    assert.equal((exactProof.seqs as Map<string, number>).get("msg_assistant"), 7);
+    assert.equal(h.gaps, 0);
+
+    // A durable sequence from another aggregate proves nothing.
+    await h.push(
+        seqEvent(
+            "session.step.started",
+            12,
+            {
+                sessionID: "ses_a",
+                assistantMessageID: "msg_foreign_seq",
+                agent: "build",
+                model: { id: "model", providerID: "provider" },
+                started: 12,
+            },
+            15,
+            "ses_other",
+        ),
+    );
+    await h.push(seqEvent("session.revert.committed", 20, { sessionID: "ses_a", to: "msg_foreign_seq" }, 20));
+    assert.equal(h.reverted.at(-1)?.proof, undefined);
+    assert.equal(h.gaps, 1);
+    await h.close();
+});
+
+test("range proof needs a matching v1 commit and never trusts an updated or previously captured assistant", async () => {
+    for (const durable of [
+        undefined,
+        { seq: 9 },
+        { aggregateID: "ses_a", seq: 9 },
+        { aggregateID: "ses_a", seq: 9, version: 2 },
+        { aggregateID: "ses_b", seq: 9, version: 1 },
+        { aggregateID: "ses_a", seq: 1, version: 1 },
+    ]) {
+        const h = harness();
+        await h.push(seqEvent("session.inbox.delivered", 2, { sessionID: "ses_a", inboxID: "user" }, 2));
+        await h.push(event("session.revert.committed", 9, { sessionID: "ses_a", to: "user" }, durable));
+        assert.equal(h.reverted.at(-1)?.proof, undefined);
+        assert.equal(h.gaps, 1);
+        await h.close();
+    }
+    for (const mode of ["restart", "eviction", "conflict"]) {
+        let persisted = mode === "restart";
+        const h = harness({ knownReply: async (_source, id) => id === "old" && persisted });
+        if (mode !== "restart") await h.push(stepStarted("ses_a", "old", 2, 2));
+        if (mode === "eviction") {
+            persisted = true;
+            for (let i = 0; i < 257; i++) await h.push(stepStarted("ses_a", `step-${i}`, 3 + i, 3 + i));
+        }
+        await h.push(stepStarted("ses_a", "old", 301, 301));
+        await h.push(seqEvent("session.revert.committed", 310, { sessionID: "ses_a", to: "old" }, 310));
+        assert.equal(h.reverted.at(-1)?.proof, undefined);
+        assert.equal(h.gaps, 1);
+        await h.close();
+    }
+});
+
+test("a delayed and replayed commit preserves a newer buffered reply and its sequence", async () => {
+    const h = harness();
+    await h.push(seqEvent("session.inbox.delivered", 2, { sessionID: "ses_a", inboxID: "user" }, 2));
+    const commit = seqEvent("session.revert.committed", 10, { sessionID: "ses_a", to: "user" }, 10);
+    await h.push(commit);
+    for (const next of userTurn("ses_a", "fresh", 11)) await h.push(next);
+    await h.push(stepStarted("ses_a", "new", 14, 14));
+    await h.push(text("ses_a", "new", "new reply", 15));
+    await h.push(stepEnded("ses_a", "new", 16));
+    await h.push(seqEvent("session.revert.committed", 10, { sessionID: "ses_a", to: "new" }, 10));
+    assert.equal(h.reverted.length, 1);
+    assert.equal(h.gaps, 1);
+    await h.push(commit);
+    await h.push(execution("ses_a", 17));
+    assert.deepEqual(
+        h.puts.map((entry) => entry.message),
+        ["new"],
+    );
+    assert.equal(h.reverted.at(-1)?.proof?.seqs.get("new"), 14);
+    assert.equal(h.reverted.at(-1)?.proof?.commitSeq, 10);
+    await h.close();
+});
+
+test("unknown revert ranges disclose a gap and drop buffered replies without publishing", async () => {
+    // Prior restart: the boundary message was never observed by this capture.
+    const restarted = harness();
+    await restarted.push(seqEvent("session.revert.committed", 10, { sessionID: "ses_a", to: "msg_old" }, 10));
+    assert.deepEqual(restarted.reverted.at(-1), { source: "ses_a", message: "msg_old" });
+    assert.equal(restarted.gaps, 1);
+    await restarted.close();
+
+    // Missing durable envelopes leave the boundary sequence unproven.
+    const legacy = harness();
+    for (const next of userTurn("ses_a", "in_old", 1)) await legacy.push(next);
+    await legacy.push(stepStarted("ses_a", "msg_legacy", 3));
+    await legacy.push(event("session.revert.committed", 10, { sessionID: "ses_a", to: "in_old" }));
+    assert.equal(legacy.reverted.at(-1)?.proof, undefined);
+    assert.equal(legacy.gaps, 1);
+    await legacy.close();
+
+    // Unknown boundary also drops every unproven buffered candidate.
+    const buffered = harness();
+    for (const next of userTurn("ses_a", "in_pending", 1)) await buffered.push(next);
+    await buffered.push(stepStarted("ses_a", "msg_pending", 3, 3));
+    await buffered.push(text("ses_a", "msg_pending", "possibly reverted", 4));
+    await buffered.push(stepEnded("ses_a", "msg_pending", 5));
+    await buffered.push(seqEvent("session.revert.committed", 10, { sessionID: "ses_a", to: "msg_unseen" }, 10));
+    assert.equal(buffered.reverted.at(-1)?.proof, undefined);
+    assert.equal(buffered.gaps, 1);
+    await buffered.push(execution("ses_a", 11));
+    assert.deepEqual(buffered.puts, []);
+    await buffered.close();
+
+    // A published reply without an observed durable insertion sequence makes
+    // the range unknown even when the boundary itself has a valid sequence.
+    const partial = harness();
+    await partial.push(
+        seqEvent(
+            "session.inbox.enqueued",
+            1,
+            {
+                sessionID: "ses_a",
+                inboxID: "in_partial",
+                item: { type: "user", payload: { text: "PRIVATE PROMPT" }, delivery: "steer" },
+            },
+            1,
+        ),
+    );
+    await partial.push(seqEvent("session.inbox.delivered", 2, { sessionID: "ses_a", inboxID: "in_partial" }, 2));
+    await partial.push(stepStarted("ses_a", "msg_no_seq", 3));
+    await partial.push(text("ses_a", "msg_no_seq", "reply without proof", 4));
+    await partial.push(stepEnded("ses_a", "msg_no_seq", 5));
+    await partial.push(execution("ses_a", 6));
+    assert.equal(partial.puts.length, 1);
+    await partial.push(seqEvent("session.revert.committed", 10, { sessionID: "ses_a", to: "in_partial" }, 10));
+    assert.equal(partial.reverted.at(-1)?.proof?.boundarySeq, 2);
+    assert.equal(partial.reverted.at(-1)?.proof?.seqs.has("msg_no_seq"), false);
+    assert.equal(partial.gaps, 1);
+    await partial.close();
 });

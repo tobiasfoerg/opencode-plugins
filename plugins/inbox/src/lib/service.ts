@@ -1,10 +1,12 @@
 import type { Plugin } from "@opencode/plugin";
-import { change, eventKey, put, remove, rows } from "./attention.ts";
+import { change, eventKey, put, rows } from "./attention.ts";
 import type { Sink } from "./capture.ts";
 import { access, destination, forget, granted, inspect, type SessionAccess } from "./scope.ts";
 import { extractPreview, PREVIEW_MAX_LENGTH } from "./preview.ts";
 import { preferences, setPreference, subscriptions } from "./preferences.ts";
+import { applyRevert, type RevertProof } from "./revert.ts";
 import { enroll, reconcile, updateSubscription } from "./enrollment.ts";
+import { reconcileRequests, settle } from "./settlement.ts";
 import type {
     Change,
     Entry,
@@ -86,10 +88,6 @@ function visible(state: State, sessionID: string, entry: Entry) {
         : sessionID === entry.source && state.settings.sessions.includes(sessionID);
 }
 
-function settle(state: State, source: string, kind: "permission" | "form", id: string) {
-    remove(state, (e) => e.kind === "request" && e.source === source && e.action?.kind === kind && e.action.id === id);
-}
-
 export async function service(
     ctx: Plugin.Context,
     store: Store,
@@ -105,7 +103,7 @@ export async function service(
     if (config.coordinator) ids.add(config.coordinator);
     if (manage) for (const id of await store.read((state) => state.enrollment?.included ?? [])) ids.add(id);
     const checks = await Promise.all([...ids].map(async (id) => [id, await access(ctx, id)] as const));
-    await store.update((state) => {
+    await store.update(async (state) => {
         if (!trusted || !preferences(state, options).previewReplies) clearPreviews(state);
         // Live subscriptions cannot replay an offline interval. Keep existing
         // receipts and surface that gap instead of sweeping old conversations.
@@ -114,6 +112,13 @@ export async function service(
             if (status === "gone") forget(state, id);
             if (status === "unavailable") state.gap = true;
         }
+        const verified = new Set(checks.flatMap(([id, status]) => (status === "ok" ? [id] : [])));
+        await reconcileRequests(
+            ctx,
+            state,
+            state.settings.sessions.filter((id) => verified.has(id)),
+            signal,
+        );
     });
 
     const allowed = async (id: string) => !signal.aborted && (await access(ctx, id)) === "ok";
@@ -150,7 +155,17 @@ export async function service(
             return { previewReplies: false, maxPreviewLength: MAX_PREVIEW_LENGTH };
         }
     }
+    // Rune anchors multi-step turns at the first assistant message. Only
+    // associate steps observed together; never reconstruct turns from history.
+    const anchors = new Map<string, { revision: number; message: string; anchor: string }>();
     const sink: Sink = {
+        async knownReply(source, message) {
+            return store.read(
+                (state) =>
+                    !state.settings.sessions.includes(source) ||
+                    Object.hasOwn(state.versions, eventKey(source, `reply:${message}`)),
+            );
+        },
         async created(source, at) {
             if (!manage || at < started) return;
             await store.update(async (state) => {
@@ -175,7 +190,7 @@ export async function service(
                 store.read((s) => (at >= s.since[source] ? s.since[source] : false))
             );
         },
-        async put(entry) {
+        async put(entry, turnAnchor) {
             if ((!manage && !ids.has(entry.source)) || entry.kind === "highlight") return;
             await store.update(async (state) => {
                 if (!(entry.at >= state.since[entry.source])) return;
@@ -199,6 +214,20 @@ export async function service(
                 for (const item of state.items) {
                     for (const stored of item.entries) {
                         if (eventKey(stored.source, stored.event) !== key) continue;
+                        if (
+                            trusted &&
+                            stored.kind === "reply" &&
+                            stored.message &&
+                            turnAnchor &&
+                            turnAnchor !== stored.message
+                        ) {
+                            anchors.set(item.id, {
+                                revision: item.revision,
+                                message: stored.message,
+                                anchor: turnAnchor,
+                            });
+                            if (anchors.size > 256) anchors.delete(anchors.keys().next().value!);
+                        }
                         if (clean.preview === undefined) delete stored.preview;
                         else stored.preview = clean.preview;
                     }
@@ -206,7 +235,19 @@ export async function service(
             });
         },
         async settle(source, kind, id) {
-            if (manage || ids.has(source)) await store.update((state) => settle(state, source, kind, id));
+            if (signal.aborted || (!manage && !ids.has(source))) return;
+            await store.update((state) => {
+                if (state.settings.sessions.includes(source)) settle(state, source, kind, id);
+            });
+        },
+        async reverted(source, message, proof?: RevertProof) {
+            if (signal.aborted || (!manage && !ids.has(source))) return;
+            await store.update((state) => {
+                if (!state.settings.sessions.includes(source)) return;
+                // Exact V2 durable sequence range when proven; otherwise disclose
+                // a gap and redact that source's previews without dropping items.
+                applyRevert(state, source, message, proof);
+            });
         },
         async deleted(source) {
             if (manage || ids.has(source)) await store.update((state) => forget(state, source));
@@ -273,52 +314,14 @@ export async function service(
                         ...(Object.keys(visible).length ? { names: visible } : {}),
                     };
                 }
-                // Reconcile ephemeral form replies missed during disconnect.
-                // A failed lookup isn't evidence of settlement.
-                for (const item of state.items.slice()) {
-                    for (const entry of item.entries) {
-                        const action = entry.action;
-                        if (
-                            entry.source !== sessionID ||
-                            entry.kind !== "request" ||
-                            !action ||
-                            action.kind === "manual"
-                        )
-                            continue;
-                        try {
-                            if (action.kind === "form") {
-                                const form = await ctx.session.form.get({ sessionID, formID: action.id });
-                                if (form.id !== action.id || form.sessionID !== sessionID) return unavailable();
-                                if (form.state.status === "answered" || form.state.status === "cancelled")
-                                    settle(state, sessionID, "form", action.id);
-                            } else {
-                                const pending = await ctx.permission.list({ sessionID });
-                                if (pending.some((request) => request.sessionID !== sessionID)) return unavailable();
-                                if (!pending.some((request) => request.id === action.id))
-                                    settle(state, sessionID, "permission", action.id);
-                            }
-                        } catch {
-                            // Terminal forms expire from the detail cache. A
-                            // successful scoped pending list is authoritative.
-                            if (action.kind === "form") {
-                                const pending = await ctx.session.form.list({ sessionID }).catch(() => undefined);
-                                if (
-                                    pending?.every(
-                                        (form) => form.sessionID === sessionID && form.id && form.id !== action.id,
-                                    )
-                                ) {
-                                    settle(state, sessionID, "form", action.id);
-                                    continue;
-                                }
-                            }
-                            state.gap = true;
-                        }
-                    }
-                }
+                const reconciled = await reconcileRequests(ctx, state, [sessionID], signal);
+                if (reconciled.scopeViolation) return unavailable();
                 const current = preferences(state, options);
                 if (!trusted || !current.previewReplies) clearPreviews(state);
+                const partial = new Set<string>();
                 const items = state.items.flatMap((item) => {
                     const entries = item.entries.filter((e) => visible(state, sessionID, e));
+                    if (entries.length !== item.entries.length) partial.add(item.id);
                     return entries.length ? [{ ...item, entries }] : [];
                 });
                 if (signal.aborted) return unavailable();
@@ -327,6 +330,20 @@ export async function service(
                     items,
                     trusted && current.previewReplies,
                 );
+                // Older stores can have a single receipt shared across scopes.
+                // Never offer edits to a viewer seeing only part of that item.
+                for (const row of rowList) {
+                    if (partial.has(row.id)) delete row.edit;
+                    const turn = anchors.get(row.id);
+                    if (
+                        turn &&
+                        row.kind === "reply" &&
+                        row.edit !== undefined &&
+                        turn.revision === row.revision &&
+                        turn.message === row.message
+                    )
+                        row.turnAnchor = turn.anchor;
+                }
                 const titled = new Set<string>([sessionID]);
                 if (managed) {
                     for (const id of managed.sessions) titled.add(id);

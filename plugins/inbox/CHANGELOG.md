@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recheck captured decisions and committed reverts without scanning history. Keep references when the source is temporarily unavailable.
+
 ## 0.1.0
 
 ### Review replies and decisions

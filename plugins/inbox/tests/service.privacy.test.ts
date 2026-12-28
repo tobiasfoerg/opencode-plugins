@@ -86,7 +86,7 @@ function fixture(options: Record<string, unknown> = {}) {
         },
         session: {
             async get({ sessionID: id }: { sessionID: string }) {
-                if (missing.has(id)) throw { _tag: "Session.NotFoundError" };
+                if (missing.has(id)) throw { _tag: "Session.NotFoundError", sessionID: id };
                 if (offline.has(id)) throw new Error("Temporary outage");
                 return {
                     id,

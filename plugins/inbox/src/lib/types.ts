@@ -53,6 +53,8 @@ export type Row = {
     revision: number;
     source: string;
     message?: string;
+    /** First assistant message in this observed turn, for Rune's anchor. */
+    turnAnchor?: string;
     /** Optional bounded, single-line preview when previewReplies is enabled. */
     preview?: string;
     at: number;

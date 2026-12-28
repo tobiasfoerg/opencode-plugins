@@ -282,6 +282,23 @@ over the private policy file. Neither plugin options nor panel actions edit that
 
 ## Data and recovery
 
+### Automatic cleanup
+
+Inbox checks captured decisions at startup and when listing their conversation.
+An exact settlement or verified absence from the corresponding pending list
+retires the request. Revocation, confirmed deletion, a move out of scope or
+an authorized retraction removes the affected entries. Replay markers prevent
+the same event version from returning. A committed revert removes replies
+whose deletion can be proved from the boundary and observed session sequence.
+The range starts at the boundary and stops before the commit. This needs
+matching version-1 session events; the server remembers at most 256 recent
+message positions per conversation in memory. An older or conflicting position
+cannot justify deleting another reply. A named boundary can still be removed.
+When the range is uncertain, Inbox keeps unproven references, drops potentially
+stale excerpts and reports a gap. Temporary failures preserve the records.
+
+### Stored data
+
 Server plugin storage keeps references, bounded reply preview excerpts, version
 and receipt state, and authorized handoff data. Preview excerpts are never
 collected from reasoning, tool output, errors or streamed fragments. Handoff

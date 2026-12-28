@@ -71,17 +71,24 @@ export async function inspect(ctx: Plugin.Context, id: string): Promise<SessionA
         if (
             info.id !== id ||
             !ctx.location.directory ||
-            info.projectID !== ctx.location.project.id ||
-            info.location.directory !== ctx.location.directory
+            typeof info.projectID !== "string" ||
+            !info.projectID ||
+            typeof info.location?.directory !== "string" ||
+            !info.location.directory
         )
+            return { status: "unavailable" };
+        if (info.projectID !== ctx.location.project.id || info.location.directory !== ctx.location.directory)
             return { status: "gone" };
         const workspace = "workspaceID" in info.location ? info.location.workspaceID : undefined;
+        if (workspace !== undefined && (typeof workspace !== "string" || !workspace)) return { status: "unavailable" };
         if (ctx.location.workspaceID && !workspace) return { status: "unavailable" };
         if (workspace !== ctx.location.workspaceID) return { status: "gone" };
         const name = title("title" in info ? info.title : undefined);
         return name === undefined ? { status: "ok" } : { status: "ok", title: name };
     } catch (error) {
-        const tag = error && typeof error === "object" && "_tag" in error ? error._tag : "";
+        if (!error || typeof error !== "object" || !("sessionID" in error) || error.sessionID !== id)
+            return { status: "unavailable" };
+        const tag = "_tag" in error ? error._tag : "";
         return tag === "Session.NotFoundError" || tag === "SessionNotFoundError"
             ? { status: "gone" }
             : { status: "unavailable" };
