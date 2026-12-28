@@ -73,8 +73,9 @@ export function connect(ctx: WindowContext) {
     const Dialog = optionalService<DialogService>(ctx, "Dialog");
     const Menu = optionalService<MenuService>(ctx, "Menu");
     const I18n = optionalService<ClientI18n>(ctx, "I18n");
+    const App = optionalService<AppService>(ctx, "App");
     const Store = optionalService<StoreService>(ctx, "Store");
-    const current = () => Servers.Current() || "local";
+    const current = () => Servers.Current() ?? "";
 
     async function list(query: Query, target: string, directory: string): Promise<InboxView> {
         const options = directory ? { server: target, directory } : { server: target };
@@ -124,6 +125,7 @@ export function connect(ctx: WindowContext) {
         appliedReply("subscription", input, target, directory);
 
     return {
+        App,
         Store,
         Server,
         Servers,

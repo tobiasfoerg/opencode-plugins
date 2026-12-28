@@ -210,6 +210,8 @@ function groupRows(rows: readonly InboxRow[], oldest: boolean, now = Date.now())
 
 export default plugin.defineWindow((ctx) => {
     const {
+        App,
+        Store,
         Server,
         Servers,
         Sessions,
@@ -220,7 +222,6 @@ export default plugin.defineWindow((ctx) => {
         Tabs,
         Menu,
         I18n,
-        Store,
         current,
         list,
         change,
@@ -265,6 +266,9 @@ export default plugin.defineWindow((ctx) => {
     let allSnapshot: { key: string; result: InboxView } | undefined;
     let allInFlight: { key: string; promise: Promise<InboxView> } | undefined;
     let gapExpanded = false;
+    let pendingJump:
+        | { source: string; target: string; directory: string; until: number; check: () => void }
+        | undefined;
 
     // The only shared UI state. Read synchronously before the first render so
     // restoring a folded section never shifts the actions below it.
@@ -273,6 +277,7 @@ export default plugin.defineWindow((ctx) => {
         if (expanded === sidebarAttentionExpanded) return;
         sidebarAttentionExpanded = expanded;
         sidebarGeneration++;
+        pendingJump = undefined;
         changed.Fire();
     }
     try {
@@ -454,6 +459,7 @@ export default plugin.defineWindow((ctx) => {
 
     function load(preserveNotice = false, done?: (loaded: InboxView | undefined) => void) {
         if (!active) return;
+        if (pendingJump && pendingJump.source !== active.sessionID) pendingJump = undefined;
         const context = active;
         if (current() !== context.target) {
             clearListCache();
@@ -583,8 +589,29 @@ export default plugin.defineWindow((ctx) => {
         if (sidebar && sidebar.target === context.target && sidebar.key !== context.key) refreshSidebar(sidebar);
     }
 
+    // 2.6.7 passes raw ServerKey strings to App.Route and sidebar slots.
+    // Sessions, Servers, RPC and Server.OnEvent use the plugin-facing key.
+    function hostScope(scope: SidebarSlotProps, target: string, directory: string) {
+        return (
+            !!target &&
+            !!directory &&
+            scope.directory === directory &&
+            (scope.server === target || (target === "local" && scope.server === "sidecar"))
+        );
+    }
+
+    function confirmedRoute(props?: SidebarSlotProps) {
+        const session = Sessions.Routed();
+        const route = App?.Route?.();
+        if (!session?.id || !session.serverId || !session.directory || session.serverId !== current()) return;
+        if (route?.kind !== "session" || route.sessionId !== session.id) return;
+        if (!hostScope(route, session.serverId, session.directory)) return;
+        if (props && !hostScope(props, session.serverId, session.directory)) return;
+        return session;
+    }
+
     function stillRouted(context: SidebarContext) {
-        const route = Sessions.Routed();
+        const route = confirmedRoute();
         return (
             sidebar === context &&
             route?.id === context.sessionID &&
@@ -644,6 +671,7 @@ export default plugin.defineWindow((ctx) => {
     }
     Timeline?.ActiveMessageChanged?.Connect((messageId) => {
         anchor = messageId ?? null;
+        pendingJump?.check();
         if (active && view && view.enabled && view.unavailable !== true) {
             const matched = view.rows.find((row) => row.source === active!.sessionID && row.message === anchor);
             if (matched) cursorId = matched.id;
@@ -654,7 +682,9 @@ export default plugin.defineWindow((ctx) => {
 
     Server.OnEvent<unknown>("rpc.inbox.", { server: "*" }).Connect((event) => {
         if (!event || event.type !== "rpc.inbox.changed") return;
-        const sender = event.serverId || event.server;
+        const sender = event.serverId;
+        if (!sender || (event.server !== undefined && event.server !== sender)) return;
+        if (pendingJump?.target === sender) pendingJump = undefined;
         if (sidebar && sender === sidebar.target) {
             // A change can be a revocation or a preview opt-out.
             hideSidebarDetails();
@@ -679,6 +709,7 @@ export default plugin.defineWindow((ctx) => {
 
     (Server as unknown as { Connected?: Signal<[boolean]> }).Connected?.Connect((up) => {
         if (!up) {
+            pendingJump = undefined;
             hideSidebarDetails(true);
             changed.Fire();
             if (!active) return;
@@ -691,16 +722,59 @@ export default plugin.defineWindow((ctx) => {
         if (sidebar) refreshSidebar(sidebar);
     });
 
+    App?.RouteChanged?.Connect((route) => {
+        if (
+            pendingJump &&
+            (route.kind !== "session" ||
+                route.sessionId !== pendingJump.source ||
+                !hostScope(route, pendingJump.target, pendingJump.directory))
+        )
+            pendingJump = undefined;
+        if (
+            sidebar &&
+            (route.kind !== "session" ||
+                route.sessionId !== sidebar.sessionID ||
+                !hostScope(route, sidebar.target, sidebar.directory))
+        )
+            resetSidebar();
+    });
+
     Sessions.RoutedChanged?.Connect((session) => {
+        if (pendingJump) {
+            if (
+                !session ||
+                session.id !== pendingJump.source ||
+                session.serverId !== pendingJump.target ||
+                (session.directory ?? "") !== pendingJump.directory
+            )
+                pendingJump = undefined;
+            else pendingJump.check();
+        }
+        if (
+            session &&
+            sidebar &&
+            sidebar.sessionID === session.id &&
+            sidebar.target === session.serverId &&
+            sidebar.directory === (session.directory ?? "") &&
+            (!active || active.key === sidebar.key)
+        )
+            return;
         resetSidebar();
         if (!active) return;
-        if (session && session.id === active.sessionID && session.serverId === active.target) return;
+        if (
+            session &&
+            session.id === active.sessionID &&
+            session.serverId === active.target &&
+            (session.directory ?? "") === active.directory
+        )
+            return;
         anchor = null;
         clearActive();
     });
 
     Servers.Changed?.Connect(() => {
         const target = current();
+        if (pendingJump?.target !== target) pendingJump = undefined;
         if (sidebar && sidebar.target !== target) resetSidebar();
         if (!active || target === active.target) return;
         clearActive();
@@ -708,6 +782,7 @@ export default plugin.defineWindow((ctx) => {
 
     function setFilter(next: Filter) {
         if (next === filter || writing) return;
+        pendingJump = undefined;
         filter = next;
         scroll.reset();
         selectedId = "";
@@ -732,6 +807,7 @@ export default plugin.defineWindow((ctx) => {
     }
 
     function selectRow(id: string, focus = false) {
+        pendingJump = undefined;
         selectedId = id;
         cursorId = id;
         scroll.reveal(id, focus);
@@ -768,6 +844,7 @@ export default plugin.defineWindow((ctx) => {
 
     function navigate(row: InboxRow) {
         if (!active || !validRows().includes(row)) return;
+        pendingJump = undefined;
         if (current() !== active.target) {
             notice = "The active server changed. Reload Inbox before opening a source.";
             noticeIsError = true;
@@ -786,6 +863,58 @@ export default plugin.defineWindow((ctx) => {
         if (outcome.kind === "failed") Toast.Error(message.text);
         else if (outcome.kind === "session" && outcome.exactUnavailable) Toast.Info(message.text);
         changed.Fire();
+        return outcome;
+    }
+
+    // The host can accept a jump and later abandon it while paging. Wait for
+    // the exact routed anchor. A session fallback cannot prove a message jump.
+    function afterOpen(context: SidebarContext, row: InboxRow, outcome: ReturnType<typeof jumpToRow>, run: () => void) {
+        if (outcome.kind === "failed" || (outcome.kind === "session" && outcome.exactUnavailable)) return;
+        const { target, directory, sessionID } = context;
+        const { source, message, turnAnchor } = row;
+        const input = buildChange(sessionID, row, "read");
+        if (!input || writing) return;
+        const until = Date.now() + 8000;
+        const check = () => {
+            if (pendingJump?.check !== check) return;
+            try {
+                if (Date.now() > until || current() !== target || writing) {
+                    pendingJump = undefined;
+                    return;
+                }
+                const route = confirmedRoute();
+                if (route?.id !== source || route.serverId !== target || (route.directory ?? "") !== directory) return;
+                const shown = message ? Timeline?.ActiveMessage() : undefined;
+                if (message && shown !== message && !(turnAnchor && shown === turnAnchor)) return;
+                pendingJump = undefined;
+                if (source === sessionID) {
+                    run();
+                    return;
+                }
+                // Opening a linked highlight can legitimately replace its
+                // coordinator view. Only the expected route may complete it.
+                task.spawn(async () => {
+                    const destination = confirmedRoute();
+                    if (
+                        destination?.serverId !== target ||
+                        destination.id !== source ||
+                        (destination.directory ?? "") !== directory
+                    )
+                        return;
+                    try {
+                        const applied = await change(input, target, directory);
+                        if (!applied && current() === target) Toast.Info("This Inbox item could not be marked read.");
+                    } catch {
+                        if (current() === target) Toast.Error(unavailable);
+                    }
+                    clearListCache();
+                });
+            } catch {
+                pendingJump = undefined;
+            }
+        };
+        pendingJump = { source, target, directory, until, check };
+        check();
     }
 
     function goFirst() {
@@ -814,7 +943,7 @@ export default plugin.defineWindow((ctx) => {
         navigate(row);
     }
 
-    function offerUndo(context: ActiveContext, row: InboxRow, op: ChangeOp) {
+    function offerUndo(context: SidebarContext, row: InboxRow, op: ChangeOp) {
         const inverse = inverseOp(op);
         if (!inverse || !validEdit(row.edit)) return;
         const { id, revision, edit } = row;
@@ -826,6 +955,20 @@ export default plugin.defineWindow((ctx) => {
                 {
                     label: "Undo",
                     run: () => {
+                        if (!active && context === sidebar && inverse === "unread") {
+                            const now = sidebarView?.rows.find((item) => item.id === id);
+                            if (
+                                !now ||
+                                now.revision !== revision ||
+                                now.edit !== edit + 1 ||
+                                !rowWritable(sidebarView, now)
+                            ) {
+                                Toast.Info("Undo is no longer available for this item.");
+                                return;
+                            }
+                            sidebarReceipt(now, context, "unread");
+                            return;
+                        }
                         if (!active || active.key !== context.key || current() !== context.target) {
                             notice = "The active view changed. Undo is no longer available.";
                             noticeIsError = true;
@@ -915,6 +1058,13 @@ export default plugin.defineWindow((ctx) => {
         noticeIsError = false;
         changed.Fire();
         task.spawn(async () => {
+            if (context !== active || current() !== context.target || request !== ticket || deferredRefresh) {
+                if (context === active && request === ticket) {
+                    writing = false;
+                    load();
+                }
+                return;
+            }
             try {
                 const applied = await change(input, context.target, context.directory);
                 if (context !== active || current() !== context.target || request !== ticket) return;
@@ -1486,7 +1636,7 @@ export default plugin.defineWindow((ctx) => {
             },
             [
                 ui.text(empty, { weight: "semibold", wrap: true }),
-                ui.text(`No items are shown under ${viewLabel(selected)}. Nothing was marked read.`, {
+                ui.text(`No items are shown under ${viewLabel(selected)}.`, {
                     key: "empty-note",
                     size: 12,
                     color: "text-weak",
@@ -1526,6 +1676,23 @@ export default plugin.defineWindow((ctx) => {
     }
 
     function rowNode(v: View, currentView: InboxView, row: InboxRow, selected: boolean): UiNode {
+        const renderedContext = active;
+        const activate = () => {
+            if (!renderedContext || active !== renderedContext || view !== currentView) return;
+            const outcome = navigate(row);
+            if (
+                outcome &&
+                outcome.kind !== "failed" &&
+                active === renderedContext &&
+                view === currentView &&
+                (renderedContext.filter ?? currentView.preferences?.defaultFilter ?? "review") === "review" &&
+                row.unread &&
+                rowWritable(currentView, row)
+            )
+                afterOpen(renderedContext, row, outcome, () => {
+                    if (active === renderedContext && view === currentView) mutate(row, "read");
+                });
+        };
         const sourceLabel = conversation(row.source);
         const fullTime = localTime(row.at);
         const timeText = relativeTime(row.at);
@@ -1614,15 +1781,9 @@ export default plugin.defineWindow((ctx) => {
                 keys: ["Enter"],
                 onKey: v.Handler((raw: unknown) => {
                     const event = (raw ?? {}) as UiEvent;
-                    if (String(event.keyName ?? "").toLowerCase() === "enter") {
-                        selectRow(row.id, false);
-                        navigate(row);
-                    }
+                    if (String(event.keyName ?? "").toLowerCase() === "enter") activate();
                 }),
-                onPress: v.Handler(() => {
-                    selectRow(row.id, false);
-                    navigate(row);
-                }),
+                onPress: v.Handler(activate),
                 onContextMenu: writable
                     ? v.Handler((raw: unknown) => {
                           const event = (raw ?? {}) as UiEvent;
@@ -2167,6 +2328,7 @@ export default plugin.defineWindow((ctx) => {
                     disabled: filterDisabled,
                     onPress: v.Handler(() => {
                         if (view !== displayed || writing) return;
+                        pendingJump = undefined;
                         oldest = !oldest;
                         scroll.reset();
                         cursorId = selectedId = "";
@@ -2399,7 +2561,9 @@ export default plugin.defineWindow((ctx) => {
         items.push(
             ui.text(
                 view.writable === true
-                    ? "Personal changes affect this Inbox only. They never approve work, answer a permission or form, or edit the source conversation. Requests and permissions stay open until handled in their source conversation."
+                    ? selected === "review"
+                        ? "Opening a Needs attention row marks it read. Decisions stay open."
+                        : "Personal changes affect this Inbox only."
                     : "Read-only review. Opening an Inbox item never marks it read. Personal changes are unavailable.",
                 {
                     key: "readonly",
@@ -2604,6 +2768,7 @@ export default plugin.defineWindow((ctx) => {
         if (!sidebarAttentionExpanded || !sidebarAttention.includes(row)) return;
         const context = sidebar;
         if (!context || generation !== sidebarGeneration || !stillRouted(context)) return;
+        pendingJump = undefined;
         const outcome = jumpToRow(row, { target: context.target, timeline: Timeline, tabs: Tabs });
         const message = navigationMessage(outcome, (source) =>
             sessionLabel(sidebarNames, source, context.sessionID, "the source conversation"),
@@ -2616,6 +2781,38 @@ export default plugin.defineWindow((ctx) => {
         if (outcome.kind === "session" && outcome.exactUnavailable && Toast && typeof Toast.Info === "function") {
             Toast.Info(message.text);
         }
+        if (row.unread && sidebar === context && sidebarAttention.includes(row) && rowWritable(sidebarView, row))
+            afterOpen(context, row, outcome, () => {
+                if (sidebar === context && sidebarAttentionExpanded && sidebarAttention.includes(row))
+                    sidebarReceipt(row, context, "read");
+            });
+    }
+
+    function sidebarReceipt(row: InboxRow, context: SidebarContext, op: "read" | "unread") {
+        if (!stillRouted(context) || writing || !rowWritable(sidebarView, row)) return;
+        if (active?.key === context.key) {
+            mutate(row, op);
+            return;
+        }
+        const input = buildChange(context.sessionID, row, op);
+        if (!input) return;
+        const token = sidebarRequest;
+        task.spawn(async () => {
+            if (!stillRouted(context) || token !== sidebarRequest) return;
+            try {
+                const applied = await change(input, context.target, context.directory);
+                if (sidebar !== context || current() !== context.target) return;
+                if (!applied) Toast.Info(`Could not mark this item ${op}. Refreshing Inbox.`);
+                else if (op === "read") offerUndo(context, row, op);
+            } catch (e) {
+                if (sidebar !== context || current() !== context.target) return;
+                Toast.Error(e instanceof Error ? e.message : unavailable);
+            }
+            hideSidebarDetails();
+            changed.Fire();
+            if (active?.key === context.key && !writing) load();
+            else refreshSidebar(context);
+        });
     }
 
     function sidebarUrgentRow(v: View, row: InboxRow): UiNode {
@@ -2890,10 +3087,16 @@ export default plugin.defineWindow((ctx) => {
         },
         render(v, props) {
             const target = current();
-            const routed = Sessions.Routed();
-            const directory =
-                props.directory ||
-                (routed && routed.id === props.sessionId && routed.serverId === target ? routed.directory || "" : "");
+            const routed = confirmedRoute();
+            if (!routed || routed.id !== props.sessionId || (props.directory && props.directory !== routed.directory)) {
+                if (active) clearActive();
+                return ui.text("Open a conversation to load Inbox.", {
+                    key: "inbox-no-route",
+                    role: "status",
+                    wrap: true,
+                });
+            }
+            const directory = routed.directory ?? "";
             sync(target, props.sessionId, directory);
             return v.Memo(
                 "inbox",
@@ -2902,6 +3105,7 @@ export default plugin.defineWindow((ctx) => {
             );
         },
         onClose() {
+            if (pendingJump && pendingJump.source !== Sessions.Routed()?.id) pendingJump = undefined;
             request++;
             active = undefined;
             view = undefined;
@@ -2953,7 +3157,9 @@ export default plugin.defineWindow((ctx) => {
         render(v) {
             const target = current();
             const routed = Sessions.Routed();
-            if (routed) sync(target, routed.id, routed.directory ?? "");
+            if (target && routed?.serverId === target && routed.id && routed.directory)
+                sync(target, routed.id, routed.directory);
+            else if (active) clearActive();
             return v.Memo(
                 "inbox-settings",
                 `${target}|${routed?.id ?? ""}|${routed?.directory ?? ""}|${changed.Version()}`,
@@ -2962,12 +3168,12 @@ export default plugin.defineWindow((ctx) => {
         },
     });
 
-    ctx.AddSlot({
+    ctx.AddSlot?.({
         id: "sidebar",
         at: "sidebar.section",
         order: 50,
-        render(v) {
-            const routed = Sessions.Routed();
+        render(v, props) {
+            const routed = props && confirmedRoute(props);
             const target = current();
             const sessionID = routed?.id ?? "";
             const directory = routed?.directory ?? "";
@@ -2987,7 +3193,7 @@ export default plugin.defineWindow((ctx) => {
     ctx.AddCommand({
         id: "show",
         title: "Inbox: Show panel",
-        description: "Review unread replies and authorized highlights without marking them read.",
+        description: "Browse Inbox. Opening a Needs attention row marks that revision read on trusted services.",
         keywords: "inbox unread replies highlights review",
         requiresSession: true,
         run: openPanel,

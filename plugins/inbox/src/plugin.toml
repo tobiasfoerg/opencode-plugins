@@ -3,6 +3,6 @@ id = "inbox"
 name = "Inbox"
 version = "0.1.0"
 contract = "1.22"
-description = "Review unread conversation replies and authorized highlights without marking them read."
+description = "Review replies and authorized highlights. Opening a Needs attention row marks it read on trusted services."
 entry = "gui.ts"
 capabilities = ["server-rpc"]

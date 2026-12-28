@@ -145,6 +145,7 @@ export function sanitizeRow(raw: unknown): InboxRow | undefined {
     if (edit !== undefined) row.edit = edit;
     if (resolved !== undefined) row.resolved = resolved;
     if (message) row.message = message;
+    if (message && row.kind === "reply" && text(value.turnAnchor)) row.turnAnchor = text(value.turnAnchor);
     if (action) row.action = action;
     if (group) row.group = group;
     if (preview) row.preview = preview;
