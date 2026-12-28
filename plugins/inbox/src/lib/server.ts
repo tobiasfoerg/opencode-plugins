@@ -1,6 +1,9 @@
 import { Plugin } from "@opencode/plugin";
 import { capture, type Sink } from "./capture.ts";
 import { registerCommands } from "./command.ts";
+import { createCleanup } from "./cleanup.ts";
+import { approvedModel } from "./decision.ts";
+import { preferences } from "./preferences.ts";
 import { registerHandoffs } from "./handoff.ts";
 import rpc from "./rpc.ts";
 import { operatorPolicy } from "./operator.ts";
@@ -12,7 +15,8 @@ export default Plugin.define({
     id: rpc.id,
     async setup(ctx) {
         const scope = JSON.stringify([ctx.location.project.id, ctx.location.directory, ctx.location.workspaceID]);
-        const { trusted, enrollment, ...config } = await operatorPolicy(ctx.location.directory);
+        const initial = await operatorPolicy(ctx.location.directory);
+        const { trusted, enrollment, cleanup, ...config } = initial;
         const controller = new AbortController();
         const { signal } = controller;
         let changed: (() => void) | undefined;
@@ -36,6 +40,23 @@ export default Plugin.define({
             trusted,
             enrollment,
         );
+        const model = trusted && approvedModel(cleanup);
+        if (model) {
+            review.cleanup = createCleanup({
+                store,
+                signal,
+                model,
+                enabled: (state, id) =>
+                    config.sessions.includes(id) &&
+                    state.settings.sessions.includes(id) &&
+                    preferences(state, ctx.options ?? {}).previewReplies,
+                allowed: async (id) => {
+                    if (!config.sessions.includes(id) || !(await allowed(id))) return false;
+                    const current = await operatorPolicy(ctx.location.directory);
+                    return JSON.stringify(current) === JSON.stringify(initial);
+                },
+            });
+        }
         try {
             // Register /inbox before slower capture/handoff/RPC setup so a
             // freshly connected mobile client sees the command as early as

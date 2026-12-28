@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MIN_AGE, type Suggestion, type Undo } from "./cleanup.ts";
 import type { Plugin } from "@opencode/plugin";
 import { formatLocalTime, formatRelativeTime as compactTime, formatSnooze, itemCount, sessionLabel } from "./format.ts";
 import { extractPreview } from "./preview.ts";
@@ -31,7 +32,15 @@ type Boundary = { direction: "previous" | "next"; id: string };
 type Draft =
     | { kind: "status" }
     | { kind: "filter" }
-    | { kind: "select"; filter: Filter; options: Map<string, Target>; links: Map<string, Boundary>; page: ReturnPage }
+    | { kind: "older"; suggestions: Suggestion[]; page: ReturnPage }
+    | {
+          kind: "select";
+          filter: Filter;
+          options: Map<string, Target>;
+          links: Map<string, Boundary>;
+          page: ReturnPage;
+          shortcut?: { value: string; undo?: Undo };
+      }
     | {
           kind: "action";
           page: ReturnPage;
@@ -83,7 +92,7 @@ const BUSY = "A pending request is active in this conversation. Finish or dismis
 const DISABLED = "Inbox is not enabled for this conversation.";
 const EMPTY = "No items in this Inbox view.";
 const USAGE =
-    "Use /inbox, /inbox filter [view], /inbox first [view], /inbox next [view], /inbox enable, or /inbox disable.";
+    "Use /inbox, /inbox older, /inbox filter [view], /inbox first [view], /inbox next [view], /inbox enable, or /inbox disable.";
 const FILTERS: readonly Filter[] = ["review", "unread", "actions", "saved", "archived", "snoozed", "all"];
 const FILTER_LABELS: Record<Filter, string> = {
     review: "Review",
@@ -375,6 +384,9 @@ export async function registerCommands(
     };
     const forms = ctx.session.form;
     const pending = new Map<string, Descriptor>();
+    // Keep the most recent receipt through failed refreshes and dismissal.
+    // The store independently checks the exact post-archive versions and TTL.
+    const undoBySession = new Map<string, { undo: Undo; expiresAt: number }>();
     const cursors = new Map<string, string>();
     const locks = new Map<string, Promise<void>>();
     let generation = 0;
@@ -499,6 +511,8 @@ export async function registerCommands(
 
     async function stillVisible(sessionID: string, entry: Draft) {
         if (entry.kind === "filter" || entry.kind === "subscription" || entry.kind === "status") return true;
+        if (entry.kind === "older")
+            return (await review.cleanup?.valid(sessionID, entry.suggestions).catch(() => false)) === true;
         const view = await review.list(viewQuery(sessionID, entry.filter)).catch(() => undefined);
         if (!view?.enabled || view.unavailable) return false;
         if (entry.kind === "select") {
@@ -542,6 +556,9 @@ export async function registerCommands(
         // Changes are broadcast across sessions. Retry brief bursts of
         // unrelated writes, but fail closed if we can't get a stable view.
         let checked = snapshot;
+        // A private policy file or source access can change during prepare()
+        // without a storage event. Always check before publishing excerpts.
+        if (draft.kind === "older") checked = -1;
         for (let attempt = 0; checked !== undefined && generation !== checked; attempt++) {
             if (attempt === 3) throw new InboxError(UNAVAILABLE);
             checked = generation;
@@ -753,10 +770,14 @@ export async function registerCommands(
             false,
         );
         if (disposed || signal.aborted) return false;
+        const receipt = undoBySession.get(sessionID);
+        if (receipt && (Date.now() >= receipt.expiresAt || !enabled || !writable || !preferences?.previewReplies))
+            undoBySession.delete(sessionID);
+        const undo = undoBySession.get(sessionID)?.undo;
         // Returning from detail with nothing left needs no Done-only form.
-        if (feedback !== undefined && enabled && !rows.length) return false;
+        if (feedback !== undefined && enabled && !rows.length && !undo) return false;
         if (!enabled) return status(sessionID, DISABLED, "Collection is off here.", replaceOwn);
-        if (!rows.length)
+        if (!rows.length && !undo)
             return status(
                 sessionID,
                 EMPTY,
@@ -764,10 +785,30 @@ export async function registerCommands(
                 replaceOwn,
             );
         const shownFilter = filter ?? preferences?.defaultFilter ?? "review";
+        const offer =
+            undo ||
+            (review.cleanup &&
+                writable &&
+                preferences?.previewReplies &&
+                rows.some(
+                    (row) =>
+                        row.kind === "reply" &&
+                        row.preview &&
+                        !row.archived &&
+                        !row.saved &&
+                        !row.snooze &&
+                        !row.group &&
+                        !row.action &&
+                        validEdit(row.edit) &&
+                        (!row.unread || row.edit === 0) &&
+                        clock() - row.at >= MIN_AGE,
+                ));
+        const capacity = INBOX_MAX_OPTIONS - (offer ? 1 : 0);
+        const pageSize = capacity - 2;
         let start = 0;
         let end = rows.length;
         let detail = gap ? " Capture may be incomplete." : "";
-        if (rows.length > INBOX_MAX_OPTIONS) {
+        if (rows.length > capacity) {
             // Navigate relative to an item the user actually saw. New arrivals
             // above it must not push an unseen row past the page boundary.
             if (position) {
@@ -776,32 +817,97 @@ export async function registerCommands(
                     detail += " List changed. First page.";
                 } else if (position.direction === "previous") {
                     end = index;
-                    start = Math.max(0, end - PAGE_SIZE);
+                    start = Math.max(0, end - pageSize);
                 } else {
                     start = index + 1;
                 }
             }
-            end = Math.min(end, start + PAGE_SIZE);
+            end = Math.min(end, start + pageSize);
             detail += ` ${start + 1}–${end} of ${rows.length}.`;
         }
         const { options, allowed, links } = selectionOptions(sessionID, rows, start, end, writable, names);
+        let shortcut;
+        if (offer) {
+            let value = undo ? "cleanup:undo" : "cleanup:older";
+            while (allowed.has(value)) value = `:${value}`;
+            shortcut = { value, undo };
+            options.unshift({ value, label: undo ? "Undo archive" : "Review older replies" });
+            if (!rows.length) options.push({ value: "done", label: "Done" });
+        }
         const page: ReturnPage = {
             filter: shownFilter,
             after: start ? { direction: "next", id: rows[start - 1].id } : undefined,
         };
-        const prompt = [...allowed.values()].some((t) => t.readOnOpen)
-            ? "Open to mark read."
-            : writable && review.change && [...allowed.values()].some((t) => validEdit(t.edit))
-              ? "Open an item."
-              : "Read-only.";
+        const prompt = !rows.length
+            ? "This view is empty."
+            : [...allowed.values()].some((t) => t.readOnOpen)
+              ? "Open to mark read."
+              : writable && review.change && [...allowed.values()].some((t) => validEdit(t.edit))
+                ? "Open an item."
+                : "Read-only.";
         const field = choiceField("item", `${feedback ? `${feedback} ` : ""}${prompt}${detail}`, options);
         return openForm(
             sessionID,
             `Inbox · ${FILTER_LABELS[shownFilter]} · ${itemCount(rows.length)}`,
             field,
-            { kind: "select", filter: shownFilter, options: allowed, links, page },
+            { kind: "select", filter: shownFilter, options: allowed, links, page, shortcut },
             replaceOwn,
             snapshot,
+        );
+    }
+
+    async function openOlder(sessionID: string, page?: ReturnPage) {
+        if (!(await prepare(sessionID, !page))) return;
+        const state = await fetchView(sessionID, page?.filter, false);
+        if (!state.enabled || !state.writable || !review.cleanup)
+            return status(
+                sessionID,
+                "Review older replies",
+                "Local cleanup is off here. Use /inbox all to review manually.",
+                false,
+            );
+        if (!state.preferences?.previewReplies)
+            return status(
+                sessionID,
+                "Review older replies",
+                "Reply previews are off. Use /inbox all to review manually.",
+                false,
+            );
+        const suggestions = await review.cleanup.suggest(sessionID).catch(() => undefined);
+        if (!suggestions)
+            return status(
+                sessionID,
+                "Review older replies",
+                "Local review unavailable. Use /inbox all to review manually.",
+                false,
+            );
+        if (!suggestions.length)
+            return status(
+                sessionID,
+                "No archive suggestions",
+                "No clear matches in replies at least 14 days old.",
+                false,
+            );
+        const field: FormField = {
+            type: "multiselect",
+            key: "archive",
+            required: true,
+            minItems: 1,
+            maxItems: suggestions.length,
+            description: "Archive selected on submit. Read states stay the same.",
+            options: suggestions.map((row, index) => ({
+                value: String(index + 1),
+                label: `${index + 1}. ${row.preview}`,
+                description: `${row.unread ? "Unread" : "Read"} · ${absoluteTime(row.at)}${row.laterReply ? " · Newer reply" : ""}`,
+            })),
+        };
+        return openForm(
+            sessionID,
+            "Inbox · Review older replies",
+            field,
+            { kind: "older", suggestions, page: page ?? { filter: state.preferences.defaultFilter } },
+            false,
+            state.snapshot,
         );
     }
 
@@ -978,6 +1084,40 @@ export async function registerCommands(
             return;
         }
         if (entry.kind === "status") return;
+        if (entry.kind === "older") {
+            if (
+                !review.cleanup ||
+                !isRecord(answer) ||
+                !Object.hasOwn(answer, "archive") ||
+                Object.keys(answer).length !== 1
+            )
+                return;
+            const choices = answer.archive;
+            if (!Array.isArray(choices) || !choices.length || choices.length > entry.suggestions.length) return;
+            const selected = entry.suggestions.filter((_, index) => choices.includes(String(index + 1)));
+            if (selected.length !== choices.length || !(await prepare(entry.sessionID, false))) return;
+            const undo = await review.cleanup
+                .archive(entry.sessionID, selected, entry.expiresAt, () => prepare(entry.sessionID, false))
+                .catch(() => undefined);
+            if (!undo)
+                return status(
+                    entry.sessionID,
+                    "Archive unavailable",
+                    "Reopen /inbox older to check the latest items.",
+                    false,
+                );
+            undoBySession.delete(entry.sessionID);
+            if (undoBySession.size >= 8) undoBySession.delete(undoBySession.keys().next().value!);
+            undoBySession.set(entry.sessionID, { undo, expiresAt: Date.now() + INBOX_FORM_TTL_MS });
+            await openSelection(
+                entry.sessionID,
+                entry.page.filter,
+                false,
+                entry.page.after,
+                `Archived ${itemCount(selected.length)}.`,
+            );
+            return;
+        }
 
         if (entry.kind === "filter") {
             const filter = answerString(answer, "filter");
@@ -1030,6 +1170,22 @@ export async function registerCommands(
         if (entry.kind === "select" || (entry.kind === "action" && answerString(answer, "action") === "next")) {
             const itemID = entry.kind === "select" ? answerString(answer, "item") : entry.remaining[0]?.id;
             if (!itemID) return;
+            if (entry.kind === "select" && entry.shortcut?.value === itemID) {
+                if (!entry.shortcut.undo) return openOlder(entry.sessionID, entry.page);
+                if (!(await prepare(entry.sessionID, false))) return;
+                const receipt = undoBySession.get(entry.sessionID);
+                if (receipt?.undo !== entry.shortcut.undo) return;
+                undoBySession.delete(entry.sessionID);
+                const restored = await receipt
+                    .undo(entry.sessionID, Math.min(entry.expiresAt, receipt.expiresAt), () =>
+                        prepare(entry.sessionID, false),
+                    )
+                    .catch(() => false);
+                if (!restored)
+                    return status(entry.sessionID, "Undo unavailable", "Use Restore in /inbox archived.", false);
+                await openSelection(entry.sessionID, entry.page.filter, false, entry.page.after, "Archive undone.");
+                return;
+            }
             const link = entry.kind === "select" && entry.links.get(itemID);
             if (link) {
                 await openSelection(entry.sessionID, entry.filter, false, link);
@@ -1155,6 +1311,7 @@ export async function registerCommands(
                 for (const key of cursors.keys()) {
                     if (key.startsWith(`${sessionID}\0`)) cursors.delete(key);
                 }
+                undoBySession.delete(sessionID);
                 await cancelOwn(sessionID);
             });
         } catch {
@@ -1165,6 +1322,7 @@ export async function registerCommands(
     async function cleanupAll() {
         const entries = [...pending.values()];
         cursors.clear();
+        undoBySession.clear();
         for (const entry of entries) detach(entry.id);
         await Promise.all(entries.map((entry) => cancelForm(entry.sessionID, entry.id)));
     }
@@ -1199,6 +1357,10 @@ export async function registerCommands(
             if (!sessionID) throw new InboxError("Open a session before using /inbox.");
             const text = typeof input?.prompt?.text === "string" ? input.prompt.text.trim() : "";
             const parts = text ? text.toLowerCase().split(/\s+/) : [];
+            if (text.toLowerCase() === "older") {
+                await lock(sessionID, () => openOlder(sessionID));
+                return;
+            }
             if (parts[0] === "enable" || parts[0] === "disable") {
                 if (parts.length !== 1) throw new InboxError(USAGE);
                 const op: SubscriptionOp = parts[0];

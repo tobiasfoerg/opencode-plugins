@@ -108,6 +108,8 @@ export type View = {
     subscriptions?: Subscriptions;
 };
 export type Review = {
+    /** Server-only form capabilities. Never projected onto the RPC surface. */
+    cleanup?: import("./cleanup.ts").Cleanup;
     subscription?: (input: SubscriptionInput, expiresAt?: number) => Promise<boolean>;
     list(query: Query): Promise<View>;
     // Omitted unless the operator explicitly trusts the single-owner server.
