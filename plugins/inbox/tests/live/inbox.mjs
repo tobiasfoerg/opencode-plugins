@@ -933,11 +933,24 @@ try {
     async function mobile(target, op) {
         const before = await rowByID(target.id);
         const actionForm = await actionFor(target.id);
-        assert.deepEqual(await rowByID(target.id), before, `selecting before ${op} changed the item`);
+        const afterSelect = before.unread
+            ? await waitRow(
+                  target.id,
+                  (row) => !row.unread && row.edit === before.edit + 1,
+                  `automatic read before ${op}`,
+              )
+            : await rowByID(target.id);
+        if (before.unread) {
+            const markUnread = optionFor(actionForm, "unread");
+            assert(markUnread, "Auto-read action form has no Mark unread action");
+            assert.match(String(markUnread.label ?? ""), /Mark unread/i);
+        } else {
+            assert.equal(afterSelect.edit, before.edit, `selecting read item before ${op} changed it`);
+        }
         assertActionNavigation(actionForm);
         assert(optionFor(actionForm, op), `Missing ${op} on mobile action form`);
         const itemList = await submitReversible(actionForm, op, { expectForm: true, filterLabel: "All" });
-        const next = await waitRow(target.id, (row) => row.edit === before.edit + 1, `${op} RPC update`);
+        const next = await waitRow(target.id, (row) => row.edit === afterSelect.edit + 1, `${op} RPC update`);
         await cancelForm(subscribed, itemList.id);
         await until(
             () => listForms(subscribed),
@@ -963,19 +976,136 @@ try {
     assert.equal(unreadSecond.unread, true);
     assert.equal(Object.hasOwn(unreadSecond, "preview"), false, "Metadata-only row still exposed a preview");
 
-    // Direct actions submit without a confirmation and return directly to the item list.
-    let b = await mobile(secondRow, "read");
-    assert.equal(b.unread, false);
-    assert.deepEqual(
-        (await listView(subscribed, { filter: "unread" })).rows.map((r) => r.id),
-        [row.id],
+    // Selecting one trusted unread item marks only that revision read and opens its actions.
+    const autoAction = await actionFor(secondRow.id);
+    const autoRead = await waitRow(
+        secondRow.id,
+        (row) => !row.unread && row.edit === unreadSecond.edit + 1,
+        "automatic read receipt",
     );
-    assert.deepEqual(await rowByID(row.id), untouchedRow, "Mobile read touched another reply");
+    assert.deepEqual(await rowByID(untouchedRow.id), untouchedRow, "Automatic read touched another reply");
+    const autoMarkUnread = optionFor(autoAction, "unread");
+    assert(autoMarkUnread, "Auto-read action form has no unread action");
+    assert.match(String(autoMarkUnread.label ?? ""), /Mark unread/i);
+    assert.equal(optionFor(autoAction, "read"), undefined, "Auto-read action form still offered read");
+    assertActionNavigation(autoAction, { expectNext: true });
+    const unreadList = await submitReversible(autoAction, "unread", { expectForm: true, filterLabel: "All" });
+    const unreadAgain = await waitRow(
+        secondRow.id,
+        (row) => row.unread && row.edit === autoRead.edit + 1,
+        "immediate Mark unread RPC update",
+    );
+    assert.deepEqual(await rowByID(untouchedRow.id), untouchedRow, "Immediate Mark unread touched another reply");
+    assert.deepEqual(
+        (await listView(subscribed, { filter: "all" })).rows.find((r) => r.id === secondRow.id),
+        unreadAgain,
+        "Immediate manual unread did not survive relist",
+    );
+    await cancelForm(subscribed, unreadList.id);
+    await until(
+        () => listForms(subscribed),
+        (fs) => fs.length === 0,
+        "unread item list cancellation",
+    );
+    assert.deepEqual(await rowByID(secondRow.id), unreadAgain, "Cancelling the item list changed the item");
     const session = (await api(`session/${subscribed}`)).data;
     assert(Number.isFinite(session.time.idle) && (session.time.viewed ?? 0) < session.time.idle);
     await api(`session/${subscribed}/view`, { idle: session.time.idle });
     assert.equal((await api(`session/${subscribed}`)).data.time.viewed, session.time.idle);
-    assert.deepEqual(await rowByID(b.id), b, "Viewing the conversation changed the item");
+    assert.deepEqual(await rowByID(secondRow.id), unreadAgain, "Viewing the conversation cleared manual unread");
+    assert.deepEqual(await rowByID(untouchedRow.id), untouchedRow, "Viewing the conversation read an older item");
+
+    // Closing an action with Done or form cancellation makes no further writes.
+    const doneAction = await actionFor(secondRow.id);
+    const afterSecondAutoRead = await waitRow(
+        secondRow.id,
+        (row) => !row.unread && row.edit === unreadAgain.edit + 1,
+        "second automatic read receipt",
+    );
+    await api(`${formPath}/${doneAction.id}/reply`, { answer: { action: "done" } });
+    await until(
+        () => listForms(subscribed),
+        (fs) => fs.length === 0,
+        "action done dismissal",
+    );
+    assert.deepEqual(
+        await rowByID(secondRow.id),
+        afterSecondAutoRead,
+        "Closing an action via done wrote more than the automatic read",
+    );
+    assert.deepEqual(await rowByID(untouchedRow.id), untouchedRow, "Done touched another reply");
+    const cancelAction = await actionFor(secondRow.id);
+    assert.deepEqual(
+        await rowByID(secondRow.id),
+        afterSecondAutoRead,
+        "Selecting an already-read row changed the item",
+    );
+    await cancelForm(subscribed, cancelAction.id);
+    await until(
+        () => listForms(subscribed),
+        (fs) => fs.length === 0,
+        "action cancel dismissal",
+    );
+    assert.deepEqual(await rowByID(secondRow.id), afterSecondAutoRead, "Cancelling an action form wrote to the item");
+
+    const reopenedUnread = await desktop(afterSecondAutoRead, "unread");
+    const currentAction = await actionFor(secondRow.id);
+    const currentRead = await waitRow(
+        secondRow.id,
+        (r) => !r.unread && r.edit === reopenedUnread.edit + 1,
+        "read before Next",
+    );
+    assert.deepEqual(await rowByID(untouchedRow.id), untouchedRow);
+    assert.match(optionFor(currentAction, "next").label, /Next · 2\. Reply · Open & mark read/);
+    await api(`${formPath}/${currentAction.id}/reply`, { answer: { action: "next" } });
+    const [olderAction] = await until(
+        () => listForms(subscribed),
+        (fs) => fs.length === 1 && fs[0].fields[0].key === "action" && fs[0].id !== currentAction.id,
+        "named Next opened the older item",
+    );
+    const olderRead = await waitRow(
+        untouchedRow.id,
+        (r) => !r.unread && r.edit === untouchedRow.edit + 1,
+        "Next receipt",
+    );
+    assert.equal(optionFor(olderAction, "next"), undefined);
+    assert.equal(olderAction.fields[0].options[0].value, "unread");
+    const back = await submitReversible(olderAction, "back");
+    assert.deepEqual(await rowByID(untouchedRow.id), olderRead);
+    assert.deepEqual(await rowByID(secondRow.id), currentRead);
+    await cancelForm(subscribed, back.id);
+    const olderUnread = await desktop(olderRead, "unread");
+    console.log(
+        "Inbox: submitted selection and named Next each read one revision. Mark unread survived view, relist and cancellation. Back returned directly to All.",
+    );
+
+    // Passive first/next action forms do not auto-read and still allow explicit read.
+    const passiveFirst = await passiveAction("first unread");
+    assert.deepEqual(await rowByID(olderUnread.id), olderUnread, "Passive /inbox first auto-read the item");
+    const passiveRead = optionFor(passiveFirst, "read");
+    assert(passiveRead, "Passive /inbox first action form does not allow explicit read");
+    assert.match(String(passiveRead.label ?? ""), /Mark read/i);
+    await submitReversible(passiveFirst, "read", { expectForm: false });
+    const readOlder = await waitRow(
+        olderUnread.id,
+        (row) => !row.unread && row.edit === olderUnread.edit + 1,
+        "passive first read RPC update",
+    );
+    assert.deepEqual(await rowByID(secondRow.id), currentRead, "Explicit read touched another reply");
+
+    const nextTarget = await desktop(readOlder, "unread");
+    const passiveNext = await passiveAction("next unread");
+    assert.deepEqual(await rowByID(nextTarget.id), nextTarget, "Passive /inbox next auto-read the item");
+    assert(optionFor(passiveNext, "read"), "Passive /inbox next action form does not allow explicit read");
+    await submitReversible(passiveNext, "read", { expectForm: false });
+    await waitRow(
+        nextTarget.id,
+        (row) => !row.unread && row.edit === nextTarget.edit + 1,
+        "passive next read RPC update",
+    );
+    assert.deepEqual(await rowByID(secondRow.id), currentRead, "Passive next read touched another reply");
+
+    let b = currentRead;
     const cancelledAction = await actionFor(b.id);
     assert.deepEqual(await rowByID(b.id), b, "Selecting an already-read item changed it before archive cancel");
     const cancelledConfirm = await confirmationFor(cancelledAction, "archive");
@@ -1016,9 +1146,11 @@ try {
     assert.equal(b.archived, true);
     b = await mobile(b, "restore");
     assert.equal(b.archived, false);
-    assert.equal(b.unread, true, "Passive mobile actions preserved unread");
+    b = await desktop(b, "unread");
+    assert.equal(b.unread, true);
     const race = await Promise.all([mutate(b, "save"), mutate(b, "read")]);
     assert.equal(race.filter((r) => r.applied).length, 1, "concurrent edits of one snapshot both committed");
+    await desktop(await rowByID(row.id), "unread");
     await api(formPath, {
         title: "Real approval",
         fields: [{ type: "boolean", key: "confirm", title: "Confirm fixture", required: true }],

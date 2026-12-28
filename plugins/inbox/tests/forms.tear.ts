@@ -36,6 +36,7 @@ async function open() {
         session: {
             form: {
                 list: async () => [...forms.values()],
+                get: async ({ formID }: { formID: string }) => ({ ...forms.get(formID), state: { status: "pending" } }),
                 create: async (form: Form) => {
                     forms.set(form.id, form);
                 },
@@ -62,7 +63,8 @@ async function open() {
         ctx,
         {
             list: async () => ({ enabled: true, writable: true, gap: false, rows: [{ ...row }] }),
-            change: async (_, change) => {
+            change: async (_, change, _expiresAt, canCommit) => {
+                if (canCommit && !(await canCommit())) return false;
                 changes.push(change);
                 row.edit = row.edit! + 1;
                 if (change.op === "archive") row.archived = true;
@@ -103,9 +105,7 @@ async function open() {
                               ? "confirm"
                               : op === "archive"
                                 ? "archive"
-                                : row.unread
-                                  ? "read"
-                                  : "unread",
+                                : "unread",
                 };
             }
             const type = op === "cancel" ? "form.cancelled" : "form.replied";
@@ -159,22 +159,15 @@ export default test<Action, State, { server: typeof server }>({
         if (op === "cancel") state.stage = null;
         if (op === "archive") state.stage = "confirm";
         if (op === "advance" && state.stage) {
-            if (state.stage === "action") {
-                const change = state.unread ? "read" : "unread";
+            const change = state.stage === "item" ? "read" : state.stage === "action" ? "unread" : "archive";
+            if (change !== "read" || state.unread) {
                 state.changes.push({
                     id: "i1",
                     revision: state.revision,
                     edit: state.edit++,
                     op: change,
                 });
-                state.unread = change === "unread";
-            } else if (state.stage === "confirm") {
-                state.changes.push({
-                    id: "i1",
-                    revision: state.revision,
-                    edit: state.edit++,
-                    op: "archive",
-                });
+                if (change !== "archive") state.unread = change === "unread";
             }
             state.stage = state.stage === "item" ? "action" : "item";
         }
@@ -192,7 +185,7 @@ export default test<Action, State, { server: typeof server }>({
     },
     check(w) {
         const { stage, excerpt, changes } = w.state;
-        expect(w.snapshots.server, "only-submitted-items-and-authorized-actions-write").toEqual({
+        expect(w.snapshots.server, "only-bound-opens-and-authorized-actions-write").toEqual({
             stage,
             excerpt,
             changes: [...changes],

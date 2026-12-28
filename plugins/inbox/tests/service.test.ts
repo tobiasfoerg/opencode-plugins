@@ -410,6 +410,37 @@ test("committed revert only tombstones the named boundary reply, preserving dist
     assert.equal((await review.list({ sessionID: second })).rows[0].message, "same");
 });
 
+test("native receipt checks the open detail after waiting for the store and rejects a withdrawn form", async () => {
+    const f = fixture();
+    const { sink, review } = await f.open(config, true);
+    await sink.put(reply("msg_A"));
+    const [item] = (await review.list(query)).rows;
+    const receipt = { op: "read" as const, id: item.id, revision: item.revision, edit: item.edit };
+    let open = true;
+    let checks = 0;
+    const guard = async () => {
+        checks++;
+        return open;
+    };
+    let release!: () => void;
+    const lock = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const held = f.store.update(async () => {
+        await lock;
+        open = false;
+    });
+    const pending = review.change!(sessionID, receipt, Infinity, guard);
+    release();
+    await held;
+    assert.equal(await pending, false);
+    assert.equal(checks, 1);
+    assert.deepEqual((await review.list(query)).rows, [item]);
+    open = true;
+    assert.equal(await review.change!(sessionID, receipt, Infinity, guard), true);
+    assert.equal(checks, 2);
+});
+
 test("two views share per-revision receipts; listing, navigating and stale submissions are inert", async () => {
     const f = fixture();
     const { sink, review, apply } = await f.open(config, true);
