@@ -15,6 +15,7 @@ const root = await mkdtemp(join(tmpdir(), "inbox-"));
 const config = join(root, "xdg", "opencode");
 const password = randomUUID();
 const requests = [];
+let decisionRequests = 0;
 let gate;
 let handoff;
 let stubError;
@@ -38,6 +39,7 @@ function lastUserText(body) {
 }
 
 const stub = createServer(async (req, res) => {
+    if (req.url?.includes("systemone")) decisionRequests++;
     if (req.method !== "POST" || !req.url?.includes("/chat/completions")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ data: [] }));
@@ -1587,6 +1589,102 @@ try {
     assert.equal((await listView(oldSession)).enabled, false);
     assert.deepEqual(await getMessages(fresh), []);
     console.log("Inbox: private operator file, project hot load, single-session trusted opt-in passed.");
+
+    // Seed a synthetic backlog across restarts without changing the shipped
+    // plugin, time-travelling the server, or adding a production import path.
+    const disabled = await startInbox(fresh, 5000, "older");
+    assert((await disabled.completion).ok);
+    assert.match(disabled.form.fields[0].description, /cleanup is off/);
+    await cancelForm(fresh, disabled.form.id);
+    await stop();
+    const seed = join(root, "seed");
+    await mkdir(seed);
+    await writeFile(
+        join(seed, "package.json"),
+        JSON.stringify({ name: "inbox-seed", version: "0.0.0", type: "module", exports: { ".": "./server.ts" } }),
+    );
+    await writeFile(
+        join(seed, "server.ts"),
+        `
+        import {Plugin} from "@opencode/plugin";
+        import {createHash} from "node:crypto";
+        export default Plugin.define({id:"inbox", async setup(ctx) {
+            if(ctx.location.directory!==${JSON.stringify(directory)}) throw new Error("Wrong fixture location");
+            const key=createHash("sha256").update(JSON.stringify([ctx.location.project.id,ctx.location.directory,ctx.location.workspaceID])).digest("hex");
+            const state=await ctx.storage.get(key);
+            const source=${JSON.stringify(fresh)};
+            if(!state || state.items.length || state.settings.sessions[0]!==source) throw new Error("Wrong fixture state");
+            state.since[source]=1;
+            for(const [index,preview] of ["All tests passed.","Issue resolved.","Please confirm.","New result."].entries()){
+                const message="msg_synthetic"+index;
+                const entry={source,message,event:"reply:"+message,kind:"reply",version:1,preview,at:Date.now()-(index===3?0:20-index)*86400000};
+                state.versions[JSON.stringify([source,entry.event])]=1;
+                state.items.push({id:"item_"+(++state.sequence),revision:1,read:0,saved:false,archived:false,snooze:0,entries:[entry]});
+            }
+            await ctx.storage.set(key,state);
+        }});
+    `,
+    );
+    const projectFile = join(root, "opencode.jsonc");
+    await writeFile(projectFile, JSON.stringify({ plugins: [seed] }));
+    await start(true, [], [], undefined, "private-file");
+    await stop();
+    const cleanup = "inbox-nearest-v1:c530961a3c4fb6bb8ece32bbeb22e9834ce14f6efb42b00e36054f2aff6c3188";
+    await writeFile(
+        join(privateDir, "policy.json"),
+        JSON.stringify({ directory, review: "session-references", personal: trusted, sessions: [fresh], cleanup }),
+    );
+    await writeFile(projectFile, JSON.stringify({ plugins: [standalone] }));
+    await start(true, [], [], undefined, "private-file");
+    const backlog = async () => (await listView(fresh, { filter: "all" })).rows;
+    const original = await backlog();
+    assert.equal(original.length, 4);
+    const review = await startInbox(fresh, 5000, "older");
+    assert((await review.completion).ok);
+    const [field] = review.form.fields;
+    assert.equal(field.type, "multiselect");
+    assert.equal(field.default, undefined);
+    assert.match(field.description, /Archive selected/);
+    assert.deepEqual(
+        field.options.map((o) => o.label),
+        ["1. All tests passed.", "2. Issue resolved."],
+    );
+    assert.deepEqual(await backlog(), original);
+    await cancelForm(fresh, review.form.id);
+    assert.deepEqual(await backlog(), original);
+    const again = await startInbox(fresh, 5000, "older");
+    assert((await again.completion).ok);
+    const send = (form, answer) => api(`session/${fresh}/form/${form.id}/reply`, { answer });
+    await send(again.form, { archive: ["1", "2"] });
+    const [updated] = await until(
+        () => listForms(fresh),
+        (fs) => fs.length === 1 && fs[0].fields[0].key === "item",
+        "archive returns to list",
+    );
+    const undo = updated.fields[0].options[0];
+    assert.equal(undo.label, "Undo archive");
+    const archived = await backlog();
+    assert(archived.every((r) => r.unread));
+    assert.deepEqual(
+        archived
+            .filter((r) => r.archived)
+            .map((r) => r.preview)
+            .sort(),
+        ["All tests passed.", "Issue resolved."],
+    );
+    await send(updated, { item: undo.value });
+    const restoredBacklog = await until(
+        backlog,
+        (rows) => rows.length === 4 && rows.every((r) => !r.archived),
+        "restore exact older selection",
+    );
+    assert(restoredBacklog.every((r) => r.unread));
+    assert.equal(await waitRequestsQuiet(), callsBeforeStatus);
+    assert.equal(decisionRequests, 0);
+    assert.deepEqual(await getMessages(fresh), []);
+    console.log(
+        "Inbox: local approval off/on, seeded older replies, cancellation, multiselect archive and inline Undo kept read states intact; no provider decisions or chat.",
+    );
 } catch (error) {
     const trace = await readFile(join(root, "data/opencode/log/opencode.log"), "utf8").catch(() => "");
     console.error(

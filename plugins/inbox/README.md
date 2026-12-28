@@ -285,8 +285,8 @@ settings. Duplicate or missing names remain distinct and never expose raw
 session, message or group IDs.
 
 `/inbox filter` offers Review, Unread, Open actions, Saved, Archived,
-Snoozed and All. When a view has more than 20 items, choose **Next page** or
-**Previous page** to browse up to 18 items at a time. The range shows where
+Snoozed and All. In long lists choose **Next page** or **Previous page**
+to browse up to 18 items at a time. The range shows where
 you are in that view. Each page loads the current list. Listing, changing
 filters and paging leave receipts alone. `/inbox first unread` and
 `/inbox next unread` open details without a submitted item choice, so
@@ -300,6 +300,61 @@ existing message shares its item. A newer revision stays unread if an older
 receipt arrives. Saving, snoozing and archiving are independent of reading
 and resolving. Only a manual follow-up can be resolved by Inbox. A real
 permission or form must be settled at its source.
+
+### Review older replies
+
+Choose **Review older replies** in the list or send `older` after the
+`/inbox` chip. This checks this conversation across views. Select the
+replies you want to archive and submit once. Nothing is selected by
+default. Dismiss to keep them all. The refreshed list offers **Undo
+archive** for up to five minutes. Reopen the list if the refresh fails.
+Inbox keeps the latest batch per conversation for up to eight conversations
+in memory. After expiry or restart, use **Restore** on individual items
+in Archived. Opening a detail still
+marks it read; selecting cleanup suggestions and undoing the batch leave
+read states alone.
+
+The local model looks for short English completion notices such as
+“All tests passed.” with a later reply in the same conversation. It uses
+nearest-neighbour word similarity against a small set of synthetic examples.
+It can miss paraphrases or misread a short excerpt. It cannot tell whether
+the later message actually supersedes the earlier one. Check the suggestions
+before submitting.
+
+Only ordinary replies at least 14 days old qualify. Inbox offers up to ten
+matches, oldest first. It skips saved, archived, actively snoozed, grouped
+and mixed items, highlights, requests, follow-ups and incomplete scopes.
+An unread item with any prior personal edit is protected because older stores
+cannot distinguish manual unread from other edits. Missing previews and
+uncertain results stay visible. A stale selection or Undo fails as a whole.
+The separate 30-day rule still applies to eligible fully read replies.
+
+**Operator opt-in.** Cleanup starts off. To approve this exact built-in model,
+add this field to the existing private operator policy for a trusted
+single-owner service:
+
+```json
+{
+  "cleanup": "inbox-nearest-v1:c530961a3c4fb6bb8ece32bbeb22e9834ce14f6efb42b00e36054f2aff6c3188"
+}
+```
+
+Keep the existing `review`, `personal`, `sessions` and other policy fields.
+Only explicitly listed sessions with previews enabled qualify. The server
+reads the approval at setup and rechecks it for each review and change.
+Remove `cleanup` to withdraw approval. As with other operator policy changes,
+apply the policy to the server process. Project options, automatic enrollment
+and model names cannot opt in.
+
+The suffix pins the model data (examples and thresholds) by SHA-256. Review
+the plugin code and package separately. Evaluation runs inside the plugin
+only on request. Inputs are the existing filtered preview (at most 90 Unicode
+code points), an age band and a flag for a later reply. The classifier gets
+no session metadata, raw messages, titles, IDs or transcript history.
+Previews can still contain private prose. No classifications are stored.
+OpenCode 2.6.7 cannot guarantee that a decision provider runs locally, so
+Inbox never calls one, even one labelled “local”. Unknown approvals and
+errors leave manual review available via `/inbox all`.
 
 ### Change or undo an item
 

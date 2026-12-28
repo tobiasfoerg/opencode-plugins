@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Review older replies on demand with an optional, in-process classifier. Choose which suggestions to archive in one form. Undo the batch from the list without changing read states.
 - In `/inbox`, submit a specific item to open it and mark its displayed revision read on trusted services. Use **Mark unread**, **Back** or the named **Next** from the item. Listing, cancelling the list and direct session views leave receipts alone.
 - Return to the updated list after an action. Keep confirmation for archive, manual follow-up decisions and subscription changes.
 - Keep **Inbox** and **Needs attention** together across sessions and screens. Reserve space for three previews so navigation stays in place. Fold the heading to reclaim the space; Rune remembers the choice across windows. The heading shows the full count when known.

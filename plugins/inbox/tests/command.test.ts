@@ -11,6 +11,9 @@ import {
     registerCommands,
 } from "../src/lib/command.ts";
 import { extractPreview } from "../src/lib/preview.ts";
+import { put } from "../src/lib/attention.ts";
+import { emptyState } from "../src/lib/store.ts";
+import plugin from "../src/server.ts";
 import type { Preferences, Query, Review, Row, SubscriptionInput, Subscriptions, View } from "../src/lib/types.ts";
 
 type TestChange = { id: string; revision: number; edit: number; op: string; until?: number };
@@ -48,6 +51,7 @@ afterEach(async () => {
     await flush();
     hosts.length = 0;
     vi.useRealTimers();
+    vi.unstubAllEnvs();
 });
 
 async function flush() {
@@ -166,6 +170,7 @@ function createHost(review: Review, initial: FakeForm[] = []) {
         event: {
             subscribe: (options: { types?: readonly string[]; signal?: AbortSignal }) => {
                 subscribeOptions.push(options);
+                if (options.types?.includes("session.created")) return eventStream().subscribe(options.signal);
                 return events.subscribe(options.signal);
             },
         },
@@ -302,6 +307,226 @@ function view(rows: TestRow[], extra: Partial<TestView> = {}): TestView {
 function optionValues(form: FakeForm): string[] {
     return form.fields[0]?.options?.map((option) => option.value) ?? [];
 }
+
+const approval = "inbox-nearest-v1:c530961a3c4fb6bb8ece32bbeb22e9834ce14f6efb42b00e36054f2aff6c3188";
+const owner = "ses_older";
+async function olderFixture(cleanup: unknown, previewReplies = true) {
+    const policy = { review: "session-references", personal: "trusted-single-owner", sessions: [owner], cleanup };
+    vi.stubEnv("OPENCODE_INBOX_POLICY", JSON.stringify(policy));
+    const host = createHost({ list: async () => view([]) });
+    hosts.push(host);
+    let data = emptyState();
+    data.settings.sessions = [owner];
+    data.since[owner] = 1;
+    const now = Date.now();
+    for (const [index, preview] of [
+        "All tests passed.",
+        "Pull request merged.",
+        "Please confirm.",
+        "New update.",
+    ].entries()) {
+        put(data, {
+            source: owner,
+            event: `reply:msg_${index}`,
+            message: `msg_${index}`,
+            kind: "reply",
+            version: 1,
+            at: now - (index === 3 ? 0 : 20 - index) * 86_400_000,
+            preview,
+        });
+    }
+    const location = { project: { id: "project" }, directory: "/synthetic" };
+    const provider = vi.fn(() => {
+        throw new Error("Forbidden provider access");
+    });
+    Object.assign(host.ctx.session, {
+        get: async () => ({ id: owner, projectID: "project", location, title: "Private conversation" }),
+    });
+    Object.assign(host.ctx, {
+        location,
+        options: { cleanup: approval, previewReplies },
+        experimental: { generate: { decisions: provider, text: provider } },
+        model: { list: provider },
+        storage: {
+            get: async () => structuredClone(data),
+            set: async (_: string, next: typeof data) => {
+                data = structuredClone(next);
+            },
+        },
+        rpc: { register: async () => ({ events: { emit: async () => {} } }) },
+    });
+    const stop = await plugin.setup(host.ctx);
+    const current = () => host.created.at(-1)!;
+    return {
+        host,
+        current,
+        policy,
+        items: () => data.items,
+        provider,
+        run: (text = "older") => host.run(text, owner),
+        reply: async (answer: Record<string, unknown>) => {
+            await host.reply(current().id, owner, answer);
+            await flush();
+            await flush();
+        },
+        stop: async () => {
+            if (stop) await stop();
+            assert.equal(provider.mock.calls.length, 0);
+        },
+    };
+}
+
+test("native older review uses a single unselected multiselect, returns inline Undo, and never opens a reply", async () => {
+    const f = await olderFixture(approval);
+    try {
+        await f.run("");
+        const shortcut = pageChoice(f.current(), "Review older replies");
+        assert(f.items().every((item) => item.read === 0 && !item.archived));
+        await f.reply({ item: shortcut });
+        const form = f.current();
+        const [field] = form.fields;
+        assert.equal(form.fields.length, 1);
+        assert.equal(field.type, "multiselect");
+        assert.equal(field.required, true);
+        assert.equal(field.default, undefined);
+        assert.match(field.description!, /Archive selected/);
+        assert.deepEqual(
+            field.options!.map((o) => o.label),
+            ["1. All tests passed.", "2. Pull request merged."],
+        );
+        assert.doesNotMatch(JSON.stringify(field), /Private conversation|msg_|ses_|item_|Please confirm/);
+        assert(f.items().every((item) => item.read === 0 && !item.archived));
+        await f.reply({ archive: ["2"] });
+        assert.deepEqual(
+            f.items().map((i) => i.archived),
+            [false, true, false, false],
+        );
+        const result = f.current();
+        assert.equal(result.fields[0].options![0].label, "Undo archive");
+        await f.reply({ item: pageChoice(result, "Undo archive") });
+        assert.deepEqual(
+            f.host.created.map((form) => form.fields[0].key),
+            ["item", "archive", "item", "item"],
+        );
+        assert(f.items().every((item) => item.read === 0 && !item.archived));
+        assert.deepEqual(
+            f.items().map((i) => i.edit ?? 0),
+            [0, 2, 0, 0],
+        );
+        await f.host.emit("form.replied", { id: form.id, sessionID: owner, answer: { archive: ["1", "2"] } });
+        assert(f.items().every((item) => !item.archived));
+    } finally {
+        await f.stop();
+    }
+});
+
+test("Undo survives a failed refresh and uses its own five-minute window", async () => {
+    vi.useFakeTimers();
+    const f = await olderFixture(approval);
+    try {
+        await f.run();
+        await vi.advanceTimersByTimeAsync(INBOX_FORM_TTL_MS - 1);
+        f.host.failCreate = true;
+        await f.reply({ archive: ["1"] });
+        assert.equal(f.items()[0].archived, true);
+        assert.equal(f.host.forms.size, 0);
+        await vi.advanceTimersByTimeAsync(1000);
+        f.host.failCreate = false;
+        await f.run("");
+        await f.reply({ item: pageChoice(f.current(), "Undo archive") });
+        assert.equal(f.items()[0].archived, false);
+        assert.equal(f.items()[0].read, 0);
+        await f.run();
+        await f.reply({ archive: ["1"] });
+        await vi.advanceTimersByTimeAsync(INBOX_FORM_TTL_MS);
+        await f.run("");
+        assert(!optionValues(f.current()).includes("cleanup:undo"));
+        assert(f.items()[1].archived);
+    } finally {
+        await f.stop();
+    }
+});
+
+test("approval revoked during form preparation prevents publication", async () => {
+    const f = await olderFixture(approval);
+    try {
+        let checks = 0;
+        f.host.ctx.permission.list = async () => {
+            if (++checks === 2)
+                vi.stubEnv("OPENCODE_INBOX_POLICY", JSON.stringify({ ...f.policy, cleanup: undefined }));
+            return [];
+        };
+        await f.run();
+        assert(checks >= 2);
+        assert(!JSON.stringify(f.host.created).includes("All tests passed"));
+        assert(f.items().every((item) => !item.archived));
+    } finally {
+        await f.stop();
+    }
+});
+
+test("cancellation, forged choices, real requests and operator revocation cannot archive", async () => {
+    const f = await olderFixture(approval);
+    try {
+        await f.run();
+        assert.equal(f.current().fields[0].key, "archive");
+        await f.host.cancelForm(f.current().id, owner);
+        for (const bad of [
+            { archive: "1" },
+            { archive: [] },
+            { archive: ["1", "1"] },
+            { archive: ["1", "3"] },
+            { archive: ["1"], action: "read" },
+        ]) {
+            await f.run();
+            await f.reply(bad);
+        }
+        await f.run();
+        f.host.setPermissions([{ id: "real" }]);
+        await f.reply({ archive: ["1"] });
+        f.host.setPermissions([]);
+        await f.run();
+        vi.stubEnv("OPENCODE_INBOX_POLICY", JSON.stringify({ ...f.policy, cleanup: undefined }));
+        await f.reply({ archive: ["1", "2"] });
+        assert(f.items().every((item) => item.read === 0 && !item.archived && !item.edit));
+    } finally {
+        await f.stop();
+    }
+});
+
+test("operator revocation after archive refuses Undo without changing read states", async () => {
+    const f = await olderFixture(approval);
+    try {
+        await f.run();
+        await f.reply({ archive: ["2", "1"] });
+        const undo = pageChoice(f.current(), "Undo archive");
+        vi.stubEnv("OPENCODE_INBOX_POLICY", JSON.stringify({ ...f.policy, sessions: [] }));
+        await f.reply({ item: undo });
+        assert.match(f.current().title, /Undo unavailable/);
+        assert.deepEqual(
+            f.items().map((i) => i.archived),
+            [true, true, false, false],
+        );
+        assert(f.items().every((item) => item.read === 0));
+    } finally {
+        await f.stop();
+    }
+});
+
+test("inactive cleanup ignores project approval, provider IDs and unavailable previews", async () => {
+    for (const value of [undefined, "local/decision", "https://example.invalid", approval]) {
+        const f = await olderFixture(value, value !== approval);
+        try {
+            await f.run("");
+            assert(!optionValues(f.current()).includes("cleanup:older"));
+            await f.run();
+            assert.match(f.current().fields[0].description!, /off.*review manually/);
+            assert(f.items().every((item) => item.read === 0 && !item.archived));
+        } finally {
+            await f.stop();
+        }
+    }
+});
 
 test("registers /inbox and opens a generic, content-free item form without a preview", async () => {
     const sensitive = { ...row({ id: "i1", group: "group-secret" }), text: "SECRET TEXT" };

@@ -17,7 +17,9 @@ function grant(value: unknown): value is Grant {
 
 // Only an operator may opt a single-owner service into sharing session
 // references with its clients. Project plugin options cannot expand this.
-export function policy(value: string | undefined): Settings & { trusted?: boolean; enrollment?: boolean } {
+export function policy(
+    value: string | undefined,
+): Settings & { trusted?: boolean; enrollment?: boolean; cleanup?: string } {
     if (!value) return { sessions: [], grants: [] };
     let data: unknown;
     try {
@@ -33,7 +35,12 @@ export function policy(value: string | undefined): Settings & { trusted?: boolea
         throw new Error("Invalid Inbox enrollment scope.");
     if (!("personal" in data)) return config;
     if (data.personal !== "trusted-single-owner") throw new Error("Invalid Inbox personal policy.");
-    return { ...config, trusted: true, ...("enrollment" in data ? { enrollment: true } : {}) };
+    return {
+        ...config,
+        trusted: true,
+        ...("enrollment" in data ? { enrollment: true } : {}),
+        ...("cleanup" in data && typeof data.cleanup === "string" ? { cleanup: data.cleanup } : {}),
+    };
 }
 
 export function settings(options: Record<string, unknown>): Settings {

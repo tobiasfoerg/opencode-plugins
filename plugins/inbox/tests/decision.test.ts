@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
 import { approvedModel } from "../src/lib/decision.ts";
+import { policy } from "../src/lib/scope.ts";
 
 const pin = "inbox-nearest-v1:c530961a3c4fb6bb8ece32bbeb22e9834ce14f6efb42b00e36054f2aff6c3188";
 
-test("only the exact built-in model data pin is accepted", () => {
-    assert(approvedModel(pin));
+test("only an exact trusted operator pin can enable the in-process model", () => {
+    const config = { review: "session-references", sessions: ["ses_fixture"], cleanup: pin };
+    assert.equal(policy(JSON.stringify(config)).cleanup, undefined);
+    const trusted = policy(JSON.stringify({ ...config, personal: "trusted-single-owner" }));
+    assert(approvedModel(trusted.cleanup));
     for (const bad of [
         true,
         undefined,
