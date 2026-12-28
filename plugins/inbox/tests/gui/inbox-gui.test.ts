@@ -905,6 +905,262 @@ test("bulk Undo sends original post-edit targets after a filter change; conflict
     }
 });
 
+test("single-item Undo supersedes an unfinished panel refresh with the captured post-edit token", async () => {
+    const h = host();
+    const initial = row({ id: "a", source: "one", message: "m-a", revision: 3, edit: 4, unread: true });
+    let current = structuredClone(initial);
+    h.state.defaultView = () => ({ enabled: true, gap: false, writable: true, rows: [structuredClone(current)] });
+    h.render();
+    await h.flush();
+    h.state.menuResult = "read";
+    h.state.replies.push({ output: { applied: true } });
+    let finishRefresh!: (reply: MockReply) => void;
+    h.state.replies.push({
+        promise: new Promise<MockReply>((resolve) => {
+            finishRefresh = resolve;
+        }),
+    });
+    await h.press("menu-a");
+    assert.equal(changeCalls(h).length, 1);
+    assert.equal(h.get("reload").disabled, true, "post-edit refresh is still pending");
+    const undo = h.state.toasts.at(-1)!.actions![0];
+    assert.equal(undo.label, "Undo");
+
+    const postEdit = { ...initial, unread: false, edit: 5 };
+    const undone = { ...initial, unread: true, edit: 6 };
+    current = undone;
+    h.state.replies.push({ output: { applied: true } });
+    await undo.run!();
+    await h.flush();
+    assert.deepEqual(
+        changeCalls(h).map((call) => call.input),
+        [
+            { sessionID: "one", id: "a", revision: 3, edit: 4, op: "read" },
+            { sessionID: "one", id: "a", revision: 3, edit: 5, op: "unread" },
+        ],
+    );
+    assert.match(h.text(), /Inbox updated\./);
+    assert.equal(h.get("reload").disabled, false);
+    assert.match(String(h.get("open-a").label), /Unread/);
+
+    // The superseded response arriving late must not overwrite the undone view.
+    finishRefresh({ output: { enabled: true, gap: false, writable: true, rows: [structuredClone(postEdit)] } });
+    await h.flush();
+    assert.match(String(h.get("open-a").label), /Unread/);
+    assert.equal(h.get("reload").disabled, false);
+});
+
+test("Undo can restore a row that left the filter while full counts are pending", async () => {
+    const h = host();
+    const initial = row({ id: "a", source: "one", revision: 3, edit: 4, unread: true });
+    h.state.defaultView = () => ({ enabled: true, gap: false, writable: true, rows: [initial] });
+    h.render();
+    await h.flush();
+    h.state.autoCounts = false;
+    h.state.menuResult = "read";
+    let finish!: (reply: MockReply) => void;
+    h.state.replies.push(
+        { output: { applied: true } },
+        { output: { enabled: true, gap: false, writable: true, rows: [] } },
+        {
+            promise: new Promise<MockReply>((resolve) => {
+                finish = resolve;
+            }),
+        },
+    );
+    await h.press("menu-a");
+    assert.deepEqual(h.calls.at(-1)?.input, { sessionID: "one", filter: "all" });
+    await h.state.toasts.at(-1)!.actions![0].run!();
+    await h.flush();
+    assert.deepEqual(changeCalls(h).at(-1)?.input, { sessionID: "one", id: "a", revision: 3, edit: 5, op: "unread" });
+    finish({ output: { enabled: true, gap: false, writable: true, rows: [] } });
+    await h.flush();
+    assert.match(String(h.get("open-a").label), /Unread/);
+});
+
+test("Undo restores the original snooze deadline even if a changed event precedes the write response", async () => {
+    const h = host();
+    const snooze = Date.now() + 137 * 60_000;
+    const initial = row({ id: "a", source: "one", revision: 3, edit: 4, snooze });
+    h.state.defaultView = () => ({ enabled: true, gap: false, writable: true, rows: [initial] });
+    h.render();
+    await h.flush();
+    h.state.menuResult = "unsnooze";
+    let accept!: (reply: MockReply) => void;
+    let finish!: (reply: MockReply) => void;
+    h.state.replies.push(
+        {
+            promise: new Promise<MockReply>((resolve) => {
+                accept = resolve;
+            }),
+        },
+        {
+            promise: new Promise<MockReply>((resolve) => {
+                finish = resolve;
+            }),
+        },
+    );
+    await h.press("menu-a");
+    assert.equal(changeCalls(h).length, 1);
+    h.emitChanged();
+    accept({ output: { applied: true } });
+    await h.flush();
+    await h.state.toasts.at(-1)!.actions![0].run!();
+    await h.flush();
+    assert.deepEqual(changeCalls(h).at(-1)?.input, {
+        sessionID: "one",
+        id: "a",
+        revision: 3,
+        edit: 5,
+        op: "snooze",
+        until: snooze,
+    });
+    finish({ output: { enabled: true, gap: false, writable: true, rows: [] } });
+    await h.flush();
+});
+
+test("single-item Undo rejects stale rows and changed sessions while a refresh is pending", async () => {
+    for (const mode of ["edit", "revision", "session"] as const) {
+        const h = host();
+        const initial = row({ id: "a", source: "one", message: "m-a", revision: 3, edit: 4, unread: true });
+        h.state.defaultView = () => ({ enabled: true, gap: false, writable: true, rows: [structuredClone(initial)] });
+        h.render();
+        await h.flush();
+        h.state.menuResult = "read";
+        h.state.replies.push({ output: { applied: true } });
+        let finishRefresh!: (reply: MockReply) => void;
+        h.state.replies.push({
+            promise: new Promise<MockReply>((resolve) => {
+                finishRefresh = resolve;
+            }),
+        });
+        await h.press("menu-a");
+        const undo = h.state.toasts.at(-1)!.actions![0];
+        if (mode === "session") {
+            h.emitRouted({ id: "two", serverId: "remote", directory: "/other" });
+            await h.flush();
+        } else {
+            const stale = {
+                ...initial,
+                unread: false,
+                revision: mode === "revision" ? 4 : initial.revision,
+                edit: mode === "edit" ? 6 : 5,
+            };
+            finishRefresh({ output: { enabled: true, gap: false, writable: true, rows: [stale] } });
+            await h.flush();
+            h.render();
+        }
+        await undo.run!();
+        await h.flush();
+        assert.equal(changeCalls(h).length, 1, `${mode} must not send another change`);
+        if (mode !== "session") {
+            h.render();
+            assert.match(h.text(), /Undo is no longer available for this item\./);
+        }
+    }
+});
+
+test("single-item sidebar Undo supersedes an unfinished refresh with the captured post-edit token", async () => {
+    const h = host();
+    h.state.autoCounts = false;
+    const initial = row({
+        id: "side",
+        source: "one",
+        message: "m-side",
+        preview: "Sidebar reply",
+        revision: 8,
+        edit: 4,
+        unread: true,
+    });
+    let current = structuredClone(initial);
+    h.state.defaultView = () => ({ enabled: true, gap: false, writable: true, rows: [structuredClone(current)] });
+    h.renderSlot();
+    await h.flush();
+    let slot = h.renderSlot();
+    h.state.replies.push({ output: { applied: true } });
+    let finishRefresh!: (reply: MockReply) => void;
+    h.state.replies.push({
+        promise: new Promise<MockReply>((resolve) => {
+            finishRefresh = resolve;
+        }),
+    });
+    await findIn(slot, "open-inbox-urgent-side")!.onPress?.();
+    await h.flush();
+    assert.equal(changeCalls(h).length, 1);
+    const undo = h.state.toasts.at(-1)!.actions![0];
+    assert.equal(undo.label, "Undo");
+
+    const postEdit = { ...initial, unread: false, edit: 5 };
+    const undone = { ...initial, unread: true, edit: 6 };
+    current = undone;
+    h.state.replies.push({ output: { applied: true } });
+    await undo.run!();
+    await h.flush();
+    assert.deepEqual(
+        changeCalls(h).map((call) => call.input),
+        [
+            { sessionID: "one", id: "side", revision: 8, edit: 4, op: "read" },
+            { sessionID: "one", id: "side", revision: 8, edit: 5, op: "unread" },
+        ],
+    );
+
+    // The superseded response arriving late must not overwrite the undone view.
+    finishRefresh({ output: { enabled: true, gap: false, writable: true, rows: [structuredClone(postEdit)] } });
+    await h.flush();
+    slot = h.renderSlot();
+    assert.equal(findIn(slot, "inbox-urgent-count")?.text, "1");
+    assert.equal(findIn(slot, "sidebar-urgent-title")?.text, "Sidebar reply");
+});
+
+test("single-item sidebar Undo rejects stale rows and changed sessions", async () => {
+    for (const mode of ["edit", "revision", "session"] as const) {
+        const h = host();
+        h.state.autoCounts = false;
+        const initial = row({
+            id: "side",
+            source: "one",
+            message: "m-side",
+            preview: "Sidebar reply",
+            revision: 8,
+            edit: 4,
+            unread: true,
+        });
+        let current = structuredClone(initial);
+        h.state.defaultView = () => ({ enabled: true, gap: false, writable: true, rows: [structuredClone(current)] });
+        let slot = h.renderSlot();
+        await h.flush();
+        slot = h.renderSlot();
+        h.state.replies.push({ output: { applied: true } });
+        current = { ...initial, unread: false, edit: 5 };
+        await findIn(slot, "open-inbox-urgent-side")!.onPress?.();
+        await h.flush();
+        assert.equal(changeCalls(h).length, 1);
+        const undo = h.state.toasts.at(-1)!.actions![0];
+        if (mode === "session") {
+            h.emitRouted({ id: "two", serverId: "remote", directory: "/other" });
+            await h.flush();
+        } else {
+            current = {
+                ...initial,
+                unread: false,
+                revision: mode === "revision" ? 9 : initial.revision,
+                edit: mode === "edit" ? 6 : 5,
+            };
+            h.emitChanged();
+            await h.flush();
+            h.renderSlot();
+        }
+        const before = h.state.infos.length;
+        await undo.run!();
+        await h.flush();
+        assert.equal(changeCalls(h).length, 1, `${mode} must not send another change`);
+        if (mode !== "session") {
+            assert.equal(h.state.infos.at(-1), "Undo is no longer available for this item.");
+            assert.equal(h.state.infos.length, before + 1);
+        }
+    }
+});
+
 test("focus is retried once the last row mounts, in either callback order; last is exclusive", async () => {
     for (const offsetFirst of [true, false]) {
         const h = host();

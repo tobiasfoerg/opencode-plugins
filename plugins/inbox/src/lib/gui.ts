@@ -26,6 +26,7 @@ import {
     rowNeedsAttention,
     rowWritable,
     validEdit,
+    type ChangeInput,
     type ChangeOp,
     type InboxRow,
     type InboxSubscriptions,
@@ -947,6 +948,9 @@ export default plugin.defineWindow((ctx) => {
         const inverse = inverseOp(op);
         if (!inverse || !validEdit(row.edit)) return;
         const { id, revision, edit } = row;
+        const undo: ChangeInput = { sessionID: context.sessionID, id, revision, edit: edit + 1, op: inverse };
+        if (!validEdit(undo.edit)) return;
+        if (inverse === "snooze") undo.until = row.snooze;
         if (!Toast || typeof Toast.Show !== "function") return;
         Toast.Show({
             title: "Inbox updated",
@@ -956,11 +960,22 @@ export default plugin.defineWindow((ctx) => {
                     label: "Undo",
                     run: () => {
                         if (!active && context === sidebar && inverse === "unread") {
+                            if (
+                                !sidebarView &&
+                                !sidebarFailed &&
+                                allInFlight?.key === context.key &&
+                                stillRouted(context) &&
+                                !writing
+                            ) {
+                                hideSidebarDetails();
+                                sendSidebarReceipt(context, undo);
+                                return;
+                            }
                             const now = sidebarView?.rows.find((item) => item.id === id);
                             if (
                                 !now ||
                                 now.revision !== revision ||
-                                now.edit !== edit + 1 ||
+                                now.edit !== undo.edit ||
                                 !rowWritable(sidebarView, now)
                             ) {
                                 Toast.Info("Undo is no longer available for this item.");
@@ -976,11 +991,11 @@ export default plugin.defineWindow((ctx) => {
                             return;
                         }
                         const currentView = view;
+                        if (writing) return;
                         if (
-                            !currentView ||
-                            !currentView.enabled ||
-                            currentView.unavailable === true ||
-                            currentView.writable !== true
+                            currentView
+                                ? !currentView.enabled || currentView.unavailable || !currentView.writable
+                                : !loading
                         ) {
                             notice = "This Inbox view is read-only. Undo is unavailable.";
                             noticeIsError = true;
@@ -988,19 +1003,27 @@ export default plugin.defineWindow((ctx) => {
                             return;
                         }
                         const now =
-                            currentView.rows.find((item) => item.id === id) ?? catalog.find((item) => item.id === id);
+                            currentView?.rows.find((item) => item.id === id) ?? catalog.find((item) => item.id === id);
+                        // The filtered response can omit a just-edited row while
+                        // its full catalog is still loading. Never ignore a known
+                        // conflict, or restart a snooze that has already expired.
+                        const pending = loading || allInFlight?.key === context.key;
                         if (
-                            !now ||
-                            now.revision !== revision ||
-                            now.edit !== edit + 1 ||
-                            !actionAllowed(now, inverse)
+                            (now
+                                ? now.revision !== revision || now.edit !== undo.edit || !actionAllowed(now, inverse)
+                                : !pending) ||
+                            (inverse === "snooze" && (!undo.until || undo.until <= Date.now()))
                         ) {
                             notice = "Undo is no longer available for this item.";
                             noticeIsError = false;
                             changed.Fire();
                             return;
                         }
-                        mutate(now, inverse);
+                        // Supersede both reads. The server rechecks the exact
+                        // revision and post-edit counter under lock.
+                        request++;
+                        loading = false;
+                        sendChange(active, undo, now);
                     },
                 },
             ],
@@ -1051,6 +1074,10 @@ export default plugin.defineWindow((ctx) => {
             changed.Fire();
             return;
         }
+        sendChange(context, input, currentRow);
+    }
+
+    function sendChange(context: ActiveContext, input: ChangeInput, currentRow?: InboxRow) {
         const ticket = request;
         clearListCache();
         writing = true;
@@ -1073,7 +1100,7 @@ export default plugin.defineWindow((ctx) => {
                     ? "Inbox updated."
                     : "The change was not applied because Inbox changed or the item is no longer editable. Reloaded the latest state.";
                 noticeIsError = !applied;
-                if (applied) offerUndo(context, currentRow, op);
+                if (applied && currentRow) offerUndo(context, currentRow, input.op);
                 deferredRefresh = false;
                 clearListCache();
                 refreshRoutedSidebar(context);
@@ -1085,7 +1112,7 @@ export default plugin.defineWindow((ctx) => {
                 noticeIsError = true;
                 clearListCache();
                 refreshRoutedSidebar(context);
-                if (deferredRefresh) load(true);
+                if (deferredRefresh || !view) load(true);
                 else changed.Fire();
             }
         });
@@ -2796,14 +2823,18 @@ export default plugin.defineWindow((ctx) => {
         }
         const input = buildChange(context.sessionID, row, op);
         if (!input) return;
+        sendSidebarReceipt(context, input, row);
+    }
+
+    function sendSidebarReceipt(context: SidebarContext, input: ChangeInput, row?: InboxRow) {
         const token = sidebarRequest;
         task.spawn(async () => {
             if (!stillRouted(context) || token !== sidebarRequest) return;
             try {
                 const applied = await change(input, context.target, context.directory);
                 if (sidebar !== context || current() !== context.target) return;
-                if (!applied) Toast.Info(`Could not mark this item ${op}. Refreshing Inbox.`);
-                else if (op === "read") offerUndo(context, row, op);
+                if (!applied) Toast.Info(`Could not mark this item ${input.op}. Refreshing Inbox.`);
+                else if (row && input.op === "read") offerUndo(context, row, input.op);
             } catch (e) {
                 if (sidebar !== context || current() !== context.target) return;
                 Toast.Error(e instanceof Error ? e.message : unavailable);

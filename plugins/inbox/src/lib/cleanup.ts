@@ -182,7 +182,7 @@ export function createCleanup({
         let consumed = false;
         return async (sessionID, expiresAt, ready) => {
             if (sessionID !== id || !Number.isFinite(expiresAt)) return false;
-            return store
+            const restored = await store
                 .update(async (state) => {
                     if (consumed || !(await access(state, id, ready))) return false;
                     const now = Date.now();
@@ -195,10 +195,13 @@ export function createCleanup({
                         targets.push(item);
                     }
                     apply(state, targets, "restore", now);
-                    consumed = true;
                     return true;
                 })
                 .catch(() => false);
+            // Only retire a receipt after storage accepts the entire change.
+            // A concurrent retry still has to match every archived edit.
+            if (restored) consumed = true;
+            return restored;
         };
     }
 

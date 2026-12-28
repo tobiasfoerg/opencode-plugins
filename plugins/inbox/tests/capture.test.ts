@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
 import type { Plugin } from "@opencode/plugin";
 import { capture, type Sink } from "../src/lib/capture.ts";
-import type { RevertProof } from "../src/lib/revert.ts";
+import { applyRevert, type RevertProof } from "../src/lib/revert.ts";
+import { emptyState } from "../src/lib/store.ts";
+import { put } from "../src/lib/attention.ts";
 import type { Entry } from "../src/lib/types.ts";
 
 type RawEvent = {
@@ -1238,6 +1240,31 @@ test("a delayed and replayed commit preserves a newer buffered reply and its seq
     );
     assert.equal(h.reverted.at(-1)?.proof?.seqs.get("new"), 14);
     assert.equal(h.reverted.at(-1)?.proof?.commitSeq, 10);
+    await h.close();
+});
+
+test("a delayed revert with an evicted boundary protects a newer persisted preview", async () => {
+    const h = harness();
+    await h.push(stepStarted("ses_a", "old", 2, 2));
+    for (let i = 0; i < 257; i++) await h.push(stepStarted("ses_a", `step-${i}`, 3 + i, 3 + i));
+    for (const next of userTurn("ses_a", "fresh", 310)) await h.push(next);
+    await h.push(stepStarted("ses_a", "new", 314, 314));
+    await h.push(text("ses_a", "new", "new reply", 315));
+    await h.push(stepEnded("ses_a", "new", 316));
+    await h.push(execution("ses_a", 317));
+    const state = emptyState();
+    const reply = h.puts.find((entry) => entry.message === "new")!;
+    assert.equal(reply.preview, "new reply");
+    put(state, { ...reply, message: "uncertain", event: "reply:uncertain", preview: "uncertain reply" });
+    put(state, reply);
+    await h.push(seqEvent("session.revert.committed", 300, { sessionID: "ses_a", to: "old" }, 300));
+    const revert = h.reverted.at(-1)!;
+    assert.equal(applyRevert(state, revert.source, revert.message, revert.proof), "unknown");
+    assert.equal(state.gap, true);
+    assert.deepEqual(
+        state.items.map((item) => item.entries[0].preview),
+        [undefined, "new reply"],
+    );
     await h.close();
 });
 

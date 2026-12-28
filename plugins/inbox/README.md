@@ -23,6 +23,33 @@ for up to ten minutes, including after cancellation.
 Items collected before previews were available keep their generic labels;
 earlier messages are not rescanned or backfilled.
 
+## Upgrading from 0.1.0
+
+The following changes are pending release. The tagged 0.1.0 install below
+keeps its original behavior. Review these changes before upgrading a trusted
+single-owner service:
+
+- **Opening can mark an item read.** Submitting an item or its named **Next**
+  in a native form marks that revision read after Inbox successfully opens
+  and verifies the detail form. This acknowledges a reference, even with
+  previews off. It cannot prove the screen was visible or the original
+  message was read. Rune requires a verified jump from **Needs attention**.
+  Listing, cancelling the list and ordinary session views remain passive.
+  Use **Mark unread** to reverse a receipt.
+- **Fewer confirmations.** Reversible native actions such as saving and
+  snoozing apply on submission. Individual archive, resolve, reopen and
+  subscription changes still ask for confirmation.
+- **Preview expiry applies even with the classifier off.** After 30 days
+  without activity, Inbox archives eligible fully read replies and discards
+  their excerpts, including excerpts of eligible manually archived items.
+  Restore keeps the source link and read state. It cannot recover an expired
+  excerpt. Legacy reads without a timestamp get a full grace period.
+- **Review older replies** is a separate, optional command. It runs a small
+  English classifier inside the plugin only after operator opt-in and an
+  explicit review request. It never calls a provider. Nothing is selected
+  initially. Submitting the selection archives those replies in one step.
+  Undo is available for up to five minutes. Neither action changes read state.
+
 ## Install
 
 On a private, authenticated single-owner service, install the tagged plugin:
@@ -307,16 +334,17 @@ Choose **Review older replies** in the list or send `older` after the
 `/inbox` chip. This checks this conversation across views. Select the
 replies you want to archive and submit once. Nothing is selected by
 default. Dismiss to keep them all. The refreshed list offers **Undo
-archive** for up to five minutes. Reopen the list if the refresh fails.
+archive** for up to five minutes. Reopen the list if the refresh or an
+Undo write fails. A changed item prevents Undo for the whole batch.
 Inbox keeps the latest batch per conversation for up to eight conversations
 in memory. After expiry or restart, use **Restore** on individual items
-in Archived. Opening a detail still
-marks it read; selecting cleanup suggestions and undoing the batch leave
-read states alone.
+in Archived. Submitting an item in the ordinary list can mark it read.
+Selecting cleanup suggestions and undoing the batch leave read states alone.
 
 The local model looks for short English completion notices such as
 “All tests passed.” with a later reply in the same conversation. It uses
 nearest-neighbour word similarity against a small set of synthetic examples.
+Its accuracy on real conversations has not been measured.
 It can miss paraphrases or misread a short excerpt. It cannot tell whether
 the later message actually supersedes the earlier one. Check the suggestions
 before submitting.
@@ -326,7 +354,7 @@ matches, oldest first. It skips saved, archived, actively snoozed, grouped
 and mixed items, highlights, requests, follow-ups and incomplete scopes.
 An unread item with any prior personal edit is protected because older stores
 cannot distinguish manual unread from other edits. Missing previews and
-uncertain results stay visible. A stale selection or Undo fails as a whole.
+uncertain results stay visible. A stale selection fails as a whole.
 The separate 30-day rule still applies to eligible fully read replies.
 
 **Operator opt-in.** Cleanup starts off. To approve this exact built-in model,
@@ -349,9 +377,12 @@ and model names cannot opt in.
 The suffix pins the model data (examples and thresholds) by SHA-256. Review
 the plugin code and package separately. Evaluation runs inside the plugin
 only on request. Inputs are the existing filtered preview (at most 90 Unicode
-code points), an age band and a flag for a later reply. The classifier gets
+code points), an age band (`weeks` or `months`) and a flag for a later reply.
+The classifier gets
 no session metadata, raw messages, titles, IDs or transcript history.
-Previews can still contain private prose. No classifications are stored.
+Previews can still contain private prose. Inbox does not persist classifications.
+Anyone with equivalent service access can answer a form, and the host may
+retain settled form fields for up to ten minutes on OpenCode 2.6.7.
 OpenCode 2.6.7 cannot guarantee that a decision provider runs locally, so
 Inbox never calls one, even one labelled “local”. Unknown approvals and
 errors leave manual review available via `/inbox all`.
@@ -361,7 +392,7 @@ errors leave manual review available via `/inbox all`.
 Use the controls beside an item in Rune, or submit an action in `/inbox`.
 Mark unread, save, unsave, snooze, unsnooze and restore take effect directly.
 Mark unread lasts until you deliberately open or mark the item read again.
-Archive, resolve and reopen ask for confirmation. Cancelling leaves that
+In native forms, individual archive, resolve and reopen ask for confirmation. Cancelling leaves that
 action unapplied. The refreshed list shows the result and count, or closes
 when the view is empty. Use `/inbox all` to find items that left Review,
 including read or resolved items. `/inbox saved`, `/inbox snoozed` and
