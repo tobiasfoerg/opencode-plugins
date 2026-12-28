@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0
+
 ### Before upgrading a trusted service
 
 - In `/inbox`, submitting an item or its named **Next** marks the displayed revision read after the server opens and verifies the detail form. This works even with previews off. It cannot confirm that a person saw the message. Listing, cancelling the list and direct session views leave receipts alone. Use **Mark unread** to reverse a receipt, or **Back** to return to the list.
